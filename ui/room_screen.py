@@ -59,7 +59,8 @@ class RoomScreen(customtkinter.CTk):
     def _build_ui(self):
         # Header
         header = customtkinter.CTkFrame(
-            self, fg_color=CLR.CARD, corner_radius=0, height=64,
+            self, fg_color=CLR.CARD, corner_radius=0, height=68,
+            border_width=1, border_color=CLR.SUBTLE_BORDER,
         )
         header.grid(row=0, column=0, sticky="ew")
         header.grid_propagate(False)
@@ -67,14 +68,15 @@ class RoomScreen(customtkinter.CTk):
 
         customtkinter.CTkLabel(
             header, text="Multiplayer Lobby",
-            font=(FONT.P, 22, "bold"), text_color=CLR.TEXT,
+            font=(FONT.P, 20, "bold"), text_color=CLR.ACCENT,
         ).grid(row=0, column=0, padx=20, sticky="w")
 
         customtkinter.CTkButton(
             header, text="✕ Keluar",
             font=(FONT.P, 12, "bold"), width=100, height=36,
-            fg_color=CLR.DANGER, hover_color=CLR.DANGER_HOVER,
+            fg_color=CLR.CARD, hover_color=CLR.SUBTLE_BG,
             text_color=CLR.TEXT, corner_radius=RADIUS.DEFAULT,
+            border_width=1, border_color=CLR.BORDER,
             command=self._back_to_input,
         ).grid(row=0, column=1, padx=(0, 8))
 
@@ -87,7 +89,7 @@ class RoomScreen(customtkinter.CTk):
         self._conn_pill.grid(row=0, column=2, padx=(0, 20))
 
         customtkinter.CTkFrame(
-            self, fg_color=CLR.ACCENT, height=3, corner_radius=0,
+            self, fg_color=CLR.SUBTLE_BORDER, height=1, corner_radius=0,
         ).grid(row=1, column=0, sticky="ew")
 
         self.grid_columnconfigure(0, weight=1)
@@ -121,7 +123,7 @@ class RoomScreen(customtkinter.CTk):
         self._code_entry = customtkinter.CTkEntry(
             code_row, placeholder_text="Kode Room (4 huruf)",
             font=(FONT.P, 16, "bold"), height=48,
-            corner_radius=RADIUS.DEFAULT, border_width=2,
+            corner_radius=RADIUS.DEFAULT, border_width=1,
             border_color=CLR.BORDER, fg_color=CLR.BG, text_color=CLR.TEXT,
         )
         self._code_entry.grid(row=0, column=0, sticky="ew", padx=(0, 10))
@@ -174,7 +176,7 @@ class RoomScreen(customtkinter.CTk):
         # Room code card
         code_card = customtkinter.CTkFrame(
             self._lobby_frame, fg_color=CLR.CARD,
-            corner_radius=RADIUS.DEFAULT, border_width=2, border_color=CLR.ACCENT,
+            corner_radius=RADIUS.DEFAULT, border_width=1, border_color=CLR.BORDER,
         )
         code_card.grid(row=0, column=0, sticky="ew", pady=(0, 16))
         code_card.grid_columnconfigure(0, weight=1)
@@ -244,8 +246,8 @@ class RoomScreen(customtkinter.CTk):
             btn_row, text="SIAP",
             command=self._mark_ready,
             font=(FONT.P, 16, "bold"),
-            fg_color=CLR.CARD, hover_color=CLR.ACCENT,
-            text_color=CLR.TEXT, corner_radius=RADIUS.DEFAULT, height=52,
+            fg_color=CLR.ACCENT, hover_color=CLR.ACCENT2,
+            text_color=CLR.FROST, corner_radius=RADIUS.DEFAULT, height=52,
         )
         self._ready_btn.grid(row=0, column=0, padx=(0, 8), sticky="ew")
 
@@ -253,8 +255,9 @@ class RoomScreen(customtkinter.CTk):
             btn_row, text="Keluar Room",
             command=self._leave_room,
             font=(FONT.P, 14, "bold"),
-            fg_color=CLR.DANGER, hover_color=CLR.DANGER_HOVER,
+            fg_color=CLR.CARD, hover_color=CLR.SUBTLE_BG,
             text_color=CLR.TEXT, corner_radius=RADIUS.DEFAULT, height=52,
+            border_width=1, border_color=CLR.BORDER,
         ).grid(row=0, column=1, padx=(8, 0), sticky="ew")
 
     # ── Panel switch ──────────────────────────────────────────────────────────
@@ -394,7 +397,11 @@ class RoomScreen(customtkinter.CTk):
 
     def _on_joined(self, room: dict):
         self._room_code  = room["id"]
-        self._player_num = 1 if room.get("player1_name") == STATE.nick_name else 2
+        player1_uid = room.get("player1_uid", "")
+        if player1_uid and STATE.current_participant_uid:
+            self._player_num = 1 if player1_uid == STATE.current_participant_uid else 2
+        else:
+            self._player_num = 1 if room.get("player1_name") == STATE.nick_name else 2
         self._connect_ws()
         self._show_lobby(room)
 

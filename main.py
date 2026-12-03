@@ -7,7 +7,7 @@ Urutan inisialisasi:
 3. YOLO model load
 4. Face asset load
 5. Consent check
-6. UI flow: InputScreen → [RoomScreen] → GameScreen
+6. UI flow: ParticipantScreen → InputScreen → [RoomScreen] → GameScreen
 """
 
 import traceback
@@ -108,7 +108,15 @@ if __name__ == "__main__":
         # Sync camera env vars ke STATE sebelum InputScreen dibuka
         STATE.sync_from_config()
 
-        # ── InputScreen ───────────────────────────────────────────────────────
+        # ── ParticipantScreen ─────────────────────────────────────────────────
+        from ui.participant_screen import ParticipantScreen
+        participant = ParticipantScreen()
+        participant.mainloop()
+
+        if not STATE.nick_name:
+            sys.exit(0)
+
+        # ── InputScreen (lobby/setup) ──────────────────────────────────────────
         from ui.input_screen import InputScreen
         inp = InputScreen(model=model, face_assets=face_assets)
         inp.after(200, inp.start_camera_preview)

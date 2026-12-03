@@ -20,13 +20,24 @@ import customtkinter
 import numpy as np
 from PIL import Image, ImageTk
 
-from config import DISPLAY_HALF, HIDE_CAMERA, BUTTON_MODE, MAX_LEVEL, LEVEL_ANSWERS, get_variant
+from config import (
+    DISPLAY_HALF, HIDE_CAMERA, BUTTON_MODE, MAX_LEVEL, LEVEL_ANSWERS,
+    TUG_REQUIRED_FRAMES, TUG_COOLDOWN_MS, TUG_ANIMATION_MS,
+    BASE_DIR, get_variant,
+)
 from state import STATE
 from ui.theme import CLR, FONT, RADIUS
 from ui.window_utils import maximize_window
 from ui.widgets import SectionLabel, BorderedImageFrame, StatCard, LevelTimeRow
 from core.camera import CameraThread, open_camera
 from core.detection import DetectionThread, DetectionResult
+from core.tug_state import (
+    TugState,
+    decode_tug_score,
+    ease_tug_position,
+    encode_tug_score,
+    tug_marker_x,
+)
 from core.audio import AUDIO_DIR, play_sfx, sfx_for_time, play_utterance_pair
 from core.serial_reader import SerialReaderThread
 from core.game_logic import (
@@ -138,12 +149,29 @@ class GameScreen(customtkinter.CTk):
         self._pending_match_result = None
         self._heartbeat_active     = False
         self._action_bar_built     = False
+        self._voice_preview_active = False
 
         # opponent tracking
         self._opp_level    = 0
         self._opp_blocks   = 0
         self._opp_finished = False
         self._opp_name     = ""
+
+        # tug of war
+        self._tug_state = TugState()
+        self._tug_anim_job = None
+        self._tug_answer_streak = 0
+        self._tug_confirmed_design: tuple[int, ...] | None = None
+        self._tug_cooldown_until = 0.0
+        self._tug_canvas = None
+        self._tug_marker = None
+        self._tug_label = None
+        self._tug_visual_position = 0.0
+        self._tug_sequence = 0
+        self._tug_remote_sequences: dict[int, int] = {}
+        self._tug_match_finished = False
+        self._tug_marker_photo = None
+        self._tug_marker_asset_cache = None
 
         self._build_ui()
         self._preload_images()
@@ -166,8 +194,8 @@ class GameScreen(customtkinter.CTk):
     def _build_ui(self):
         if DISPLAY_HALF:
             self.geometry("960x560")
-            self.grid_rowconfigure(0, weight=4)
-            self.grid_rowconfigure(1, weight=1)
+            self.grid_rowconfigure(0, weight=1)
+            self.grid_rowconfigure(1, weight=0)
             self.grid_rowconfigure(2, weight=0)
         else:
             self.geometry("1200x800")
@@ -184,6 +212,8 @@ class GameScreen(customtkinter.CTk):
         self._top.grid_columnconfigure(0, weight=1)
         self._top.grid_columnconfigure(1, weight=1)
         self._top.grid_rowconfigure(0, weight=1)
+        self._top.grid_rowconfigure(1, weight=0)
+        self._top.grid_rowconfigure(2, weight=0)
 
         self._content = customtkinter.CTkFrame(self._top, fg_color=CLR.BG)
         self._content.grid(row=0, column=0, columnspan=2, sticky="nsew")
@@ -194,13 +224,15 @@ class GameScreen(customtkinter.CTk):
         self._build_left_panel()
         if not HIDE_CAMERA:
             self._build_camera_panel()
+        self._build_tug_panel(self._top)
 
         # Exit button (always visible)
         self._exit_btn = customtkinter.CTkButton(
             self, text="✕ Keluar",
             font=(FONT.P, 12, "bold"), width=100, height=36,
-            fg_color=CLR.DANGER, hover_color=CLR.DANGER_HOVER,
+            fg_color=CLR.CARD, hover_color=CLR.SUBTLE_BG,
             text_color=CLR.TEXT, corner_radius=RADIUS.DEFAULT,
+            border_width=1, border_color=CLR.BORDER,
             command=self._switch_player,
         )
         self._exit_btn.place(relx=1.0, rely=0.0, anchor="ne", x=-12, y=8)
@@ -208,16 +240,27 @@ class GameScreen(customtkinter.CTk):
         # Start button
         btn_font = 30 if DISPLAY_HALF else 36
         btn_pady = 10 if DISPLAY_HALF else 20
+        self._voice_preview_btn = customtkinter.CTkButton(
+            self._top, text="UJI ABA-ABA",
+            font=(FONT.P, 18, "bold"),
+            fg_color=CLR.CARD, hover_color=CLR.SUBTLE_BG,
+            text_color=CLR.TEXT, corner_radius=RADIUS.DEFAULT, height=56,
+            border_width=1, border_color=CLR.BORDER,
+            command=self._preview_start_voice,
+        )
+        self._voice_preview_btn.grid(
+            row=2, column=0, padx=(20, 8), pady=btn_pady, sticky="ew",
+        )
         self.button_0 = customtkinter.CTkButton(
             self._top, text="MULAI TES",
             font=(FONT.P, btn_font, "bold"),
             fg_color=CLR.ACCENT, hover_color=CLR.ACCENT2,
-            text_color=CLR.TEXT, corner_radius=RADIUS.DEFAULT, height=56,
+            text_color=CLR.FROST, corner_radius=RADIUS.DEFAULT, height=56,
             command=self._on_start_btn,
         )
-        row = 1 if DISPLAY_HALF else 2
-        self.button_0.grid(row=row, column=0, columnspan=2,
-                           padx=20, pady=btn_pady, sticky="ew")
+        self.button_0.grid(
+            row=2, column=1, padx=(8, 20), pady=btn_pady, sticky="ew",
+        )
 
         # Status bar (half mode only)
         if DISPLAY_HALF:
@@ -296,7 +339,7 @@ class GameScreen(customtkinter.CTk):
         tf = 28  if DISPLAY_HALF else 32
         self._timer_frame = customtkinter.CTkFrame(
             left, corner_radius=RADIUS.DEFAULT, fg_color=CLR.BG,
-            border_width=2, border_color=CLR.ACCENT, width=tw,
+            border_width=1, border_color=CLR.BORDER, width=tw,
         )
         self._timer_frame.grid(row=1, column=0, rowspan=2, padx=(0, 14), pady=10, sticky="ns")
         self._timer_frame.pack_propagate(False)
@@ -313,7 +356,7 @@ class GameScreen(customtkinter.CTk):
         self.timer_label.pack(pady=(6, 4))
 
         self._danger_bar = customtkinter.CTkProgressBar(
-            self._timer_frame, width=tw - 24, height=10, corner_radius=5,
+            self._timer_frame, width=tw - 24, height=8, corner_radius=RADIUS.SMALL,
         )
         self._danger_bar.pack(pady=(0, 18))
         self._danger_bar.set(0.0)
@@ -338,6 +381,7 @@ class GameScreen(customtkinter.CTk):
 
         # Design section label + image controls
         self._pattern_zoom = 1.0
+        self._pattern_guides_var = customtkinter.BooleanVar(value=False)
         design_header = customtkinter.CTkFrame(left, fg_color="transparent")
         design_header.grid(row=0, column=1, padx=0, pady=(0, 5), sticky="ew")
         design_header.grid_columnconfigure(0, weight=1)
@@ -364,8 +408,17 @@ class GameScreen(customtkinter.CTk):
             controls, text="Reset", width=54, height=28,
             font=(FONT.P, 10), command=self._reset_pattern_zoom,
         ).pack(side="left", padx=(6, 0))
+        customtkinter.CTkSwitch(
+            controls, text="Garis bantu", width=100, height=28,
+            switch_width=36, switch_height=18, corner_radius=9, border_width=1,
+            fg_color=CLR.SUBTLE_BORDER, progress_color=CLR.ACCENT,
+            border_color=CLR.BORDER, button_color=CLR.FROST,
+            button_hover_color=CLR.ACCENT2, text_color=CLR.TEXT,
+            font=(FONT.P, 10), variable=self._pattern_guides_var,
+            command=self._schedule_pattern_render,
+        ).pack(side="left", padx=(8, 0))
 
-        self._design_frame = BorderedImageFrame(left, border_width=3)
+        self._design_frame = BorderedImageFrame(left, border_width=1)
         self._design_frame.grid(row=1, column=1, padx=0, pady=0, sticky="nsew")
         self._design_frame.grid_propagate(False)
 
@@ -400,6 +453,189 @@ class GameScreen(customtkinter.CTk):
         self._results_frame.grid_columnconfigure(0, weight=1)
         self._results_frame.grid_remove()
 
+    def _build_tug_panel(self, parent):
+        tug_card = customtkinter.CTkFrame(
+            parent, fg_color=CLR.CARD, corner_radius=RADIUS.DEFAULT,
+            border_width=1, border_color=CLR.SUBTLE_BORDER,
+        )
+        self._tug_card = tug_card
+        tug_card.grid(
+            row=1,
+            column=0,
+            columnspan=2,
+            sticky="ew",
+            padx=10 if DISPLAY_HALF else 20,
+            pady=(0, 10),
+        )
+        tug_card.grid_columnconfigure(0, weight=1)
+
+        customtkinter.CTkLabel(
+            tug_card, text="TARIK TAMBANG",
+            font=(FONT.P, 11, "bold"), text_color=CLR.MUTED,
+        ).grid(row=0, column=0, pady=(8, 2))
+
+        self._tug_canvas = tk.Canvas(
+            tug_card, height=84, background=CLR.CARD,
+            highlightthickness=0,
+        )
+        self._tug_canvas.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
+        self._tug_canvas.bind("<Configure>", lambda _event: self._draw_tug())
+
+        self._tug_label = customtkinter.CTkLabel(
+            tug_card, text="Posisi tengah",
+            font=(FONT.P, 10), text_color=CLR.MUTED,
+        )
+        self._tug_label.grid(row=2, column=0, pady=(0, 8))
+        tug_card.grid_remove()
+        self.after_idle(self._draw_tug)
+
+    def _show_tug_panel(self):
+        if hasattr(self, "_tug_card"):
+            self._tug_card.grid()
+            self.after_idle(self._draw_tug)
+
+    def _hide_tug_panel(self):
+        if hasattr(self, "_tug_card"):
+            self._tug_card.grid_remove()
+
+    def _draw_tug(self):
+        canvas = self._tug_canvas
+        if canvas is None:
+            return
+
+        canvas.update_idletasks()
+        width = max(canvas.winfo_width(), 240)
+        height = max(canvas.winfo_height(), 70)
+        left = 28
+        right = width - 28
+        center_y = height // 2
+
+        canvas.delete("all")
+        canvas.create_line(left, center_y, right, center_y,
+                           fill=CLR.SUBTLE_BORDER, width=10)
+        canvas.create_line(left, center_y, right, center_y,
+                           fill=CLR.FROST, width=3)
+
+        canvas.create_rectangle(left - 8, center_y - 18, left + 8, center_y + 18,
+                                fill=CLR.ACCENT2, outline="")
+        canvas.create_rectangle(right - 8, center_y - 18, right + 8, center_y + 18,
+                                fill=CLR.ACCENT, outline="")
+
+        marker_x = tug_marker_x(
+            self._tug_visual_position,
+            left,
+            right,
+            max_position=self._tug_state.max_position,
+        )
+        canvas.create_line(marker_x, center_y - 24, marker_x, center_y + 24,
+                           fill=CLR.GOLD, width=2)
+        marker_asset = self._get_tug_marker_asset()
+        if marker_asset is not None:
+            self._tug_marker_photo = ImageTk.PhotoImage(marker_asset)
+            canvas.create_image(
+                marker_x,
+                center_y,
+                image=self._tug_marker_photo,
+                anchor="center",
+            )
+        else:
+            canvas.create_oval(marker_x - 12, center_y - 12,
+                               marker_x + 12, center_y + 12,
+                               fill=CLR.GOLD, outline=CLR.BG, width=3)
+
+        left_name = STATE.nick_name if STATE.player_num == 2 else "Pemain 2"
+        right_name = STATE.nick_name if STATE.player_num == 1 else "Pemain 1"
+        canvas.create_text(left, 12, text=left_name, fill=CLR.MUTED,
+                           font=(FONT.P, 9, "bold"), anchor="n")
+        canvas.create_text(right, 12, text=right_name, fill=CLR.MUTED,
+                           font=(FONT.P, 9, "bold"), anchor="n")
+
+    def _get_tug_marker_asset(self):
+        if self._tug_marker_asset_cache is not None:
+            return self._tug_marker_asset_cache
+        try:
+            image = Image.open(
+                BASE_DIR / "FILES" / "TEST_100x100" / "01.jpg"
+            ).convert("RGB")
+            self._tug_marker_asset_cache = image.resize(
+                (52, 52),
+                Image.Resampling.LANCZOS,
+            )
+            return self._tug_marker_asset_cache
+        except Exception:
+            return None
+
+    def _animate_tug_to(self, old_position: float, new_position: float):
+        if self._tug_anim_job:
+            self.after_cancel(self._tug_anim_job)
+            self._tug_anim_job = None
+
+        started = time.monotonic()
+        duration = max(TUG_ANIMATION_MS / 1000.0, 0.05)
+
+        def _tick():
+            elapsed = time.monotonic() - started
+            progress = min(elapsed / duration, 1.0)
+            visual_position = ease_tug_position(
+                old_position,
+                new_position,
+                progress,
+            )
+            self._tug_visual_position = visual_position
+            self._draw_tug()
+            if progress < 1:
+                self._tug_anim_job = self.after(16, _tick)
+            else:
+                self._tug_visual_position = new_position
+                self._tug_anim_job = None
+                self._draw_tug()
+
+        _tick()
+
+    def _apply_tug_pull(self, player_num: int) -> bool:
+        if self._tug_match_finished:
+            return False
+        result = self._tug_state.apply_pull(player_num)
+        if not result.changed:
+            return False
+
+        self._tug_sequence += 1
+        self._animate_tug_to(self._tug_visual_position, result.new_position)
+        if self._tug_label:
+            side = "kanan" if player_num == 1 else "kiri"
+            self._tug_label.configure(
+                text=f"Pemain {player_num} menarik ke {side}"
+            )
+
+        ws = STATE.ws_client
+        if STATE.is_multiplayer and ws and ws.connected:
+            ws.send({
+                "type": "tug_pull",
+                "player_id": f"P{player_num}",
+                "player_name": STATE.nick_name,
+                "player_num": player_num,
+                "position": round(result.new_position, 4),
+                "sequence": self._tug_sequence,
+            })
+            ws.send({
+                "type": "score_update",
+                "player_id": f"P{player_num}",
+                "player_name": STATE.nick_name,
+                "player_num": player_num,
+                "game_score": self.current_question,
+                "blocks_hit": encode_tug_score(result.new_position),
+                "tug_position": round(result.new_position, 4),
+                "tug_sequence": self._tug_sequence,
+            })
+
+        if result.winner is not None:
+            self._tug_match_finished = True
+            self._show_celebration(
+                f"PEMAIN {result.winner} MENANG!",
+                duration=1800,
+            )
+        return True
+
     def _build_camera_panel(self):
         px = 10 if DISPLAY_HALF else 20
         py = (40, 10) if DISPLAY_HALF else (50, 20)
@@ -407,7 +643,7 @@ class GameScreen(customtkinter.CTk):
         SectionLabel(self._content, "Upper Table Camera").grid(
             row=0, column=1, padx=px, pady=0, sticky="nsew",
         )
-        self._cam_frame = BorderedImageFrame(self._content, border_width=3)
+        self._cam_frame = BorderedImageFrame(self._content, border_width=1)
         self._cam_frame.grid(row=0, column=1, padx=px, pady=py, sticky="nsew")
         self._cam_frame.grid_propagate(False)
         self._cam_frame.grid_rowconfigure(0, weight=1)
@@ -443,6 +679,8 @@ class GameScreen(customtkinter.CTk):
 
     def _render_pattern_image(self):
         self._pattern_render_job = None
+        if BUTTON_MODE and self.current_variant and not self._image_visible:
+            return
         source = getattr(self, "_pattern_source", None)
         if source is None:
             return
@@ -465,6 +703,16 @@ class GameScreen(customtkinter.CTk):
         x = (canvas_width - width) // 2
         y = (canvas_height - height) // 2
         canvas.create_image(x, y, anchor="nw", image=self._pattern_photo)
+        if self._pattern_guides_var.get():
+            vertical_x = x + width / 2
+            horizontal_y = y + height / 2
+            guide_lines = (
+                (vertical_x, y, vertical_x, y + height),
+                (x, horizontal_y, x + width, horizontal_y),
+            )
+            for coordinates in guide_lines:
+                canvas.create_line(*coordinates, fill=CLR.FROST, width=4)
+                canvas.create_line(*coordinates, fill="#000000", width=2)
         canvas.configure(
             scrollregion=(0, 0, max(canvas_width, width), max(canvas_height, height)),
         )
@@ -506,14 +754,44 @@ class GameScreen(customtkinter.CTk):
     
     def _on_start_btn(self):
         self.button_0.grid_remove()
+        self._voice_preview_btn.grid_remove()
         self._show_level_btn(self.current_question)
+        self.after(600, self._show_tug_panel)
+        self._begin_match_countdown()
+
+    def _preview_start_voice(self):
+        if self._voice_preview_active:
+            return
+
+        self._voice_preview_active = True
+        self._voice_preview_btn.configure(state="disabled")
+        if not STATE.is_multiplayer:
+            self.button_0.configure(state="disabled")
+
+        def _play_preview():
+            play_sfx("countdown", wait=True)
+            self.after(0, self._finish_voice_preview)
+
+        threading.Thread(target=_play_preview, daemon=True).start()
+
+    def _finish_voice_preview(self):
+        self._voice_preview_active = False
+        self._voice_preview_btn.configure(state="normal")
+        if not STATE.is_multiplayer:
+            self.button_0.configure(state="normal")
+        elif self._pending_match_start:
+            self._try_start_competition()
+
+    def _begin_match_countdown(self):
         threading.Thread(
             target=lambda: play_sfx("countdown"),
-            daemon=True
+            daemon=True,
         ).start()
-        self.after(2000,lambda:self._show_countdown(3, on_done=self._start_game))
-        
+        self._show_countdown(3, on_done=self._start_game, interval_ms=1000)
+
     def _start_game(self):
+        self._reset_tug_state()
+        self._show_tug_panel()
         self.current_variant = get_variant(self.current_question)
         self._load_level_image(self.current_variant)
         self.start_task = time.time()
@@ -526,6 +804,20 @@ class GameScreen(customtkinter.CTk):
         self._reset_timer()
         self._start_timer()
         self._start_heartbeat()
+
+    def _reset_tug_state(self):
+        if self._tug_anim_job:
+            self.after_cancel(self._tug_anim_job)
+            self._tug_anim_job = None
+        self._tug_state.reset()
+        self._tug_visual_position = 0.0
+        self._tug_answer_streak = 0
+        self._tug_confirmed_design = None
+        self._tug_cooldown_until = 0.0
+        self._tug_sequence = 0
+        self._tug_remote_sequences = {}
+        self._tug_match_finished = False
+        self._draw_tug()
 
     def _start_threads(self):
         self._cam_thread = CameraThread(
@@ -641,9 +933,32 @@ class GameScreen(customtkinter.CTk):
         lvl = self.current_question 
         if not self._task_flags.get(lvl, False): 
             return 
-        expected = LEVEL_ANSWERS.get(self.current_variant, []) 
-        if sorted_design != expected: 
-            return 
+        expected = LEVEL_ANSWERS.get(self.current_variant, [])
+
+        now = time.monotonic()
+        if now < self._tug_cooldown_until:
+            return
+        if self._tug_confirmed_design is not None:
+            self._tug_confirmed_design = None
+            self._tug_answer_streak = 0
+
+        if sorted_design != expected:
+            self._tug_answer_streak = 0
+            self._tug_confirmed_design = None
+            return
+
+        design_key = tuple(sorted_design)
+        if self._tug_confirmed_design == design_key:
+            return
+
+        self._tug_answer_streak += 1
+        if self._tug_answer_streak < TUG_REQUIRED_FRAMES:
+            return
+
+        self._tug_confirmed_design = design_key
+        self._tug_answer_streak = 0
+        self._tug_cooldown_until = time.monotonic() + (TUG_COOLDOWN_MS / 1000.0)
+        self._apply_tug_pull(STATE.player_num)
 
         # Level complete 
         elapsed = round(time.time() - self.start_task, 2) 
@@ -674,7 +989,6 @@ class GameScreen(customtkinter.CTk):
         self.current_question = lvl + 1 
         self.current_variant  = get_variant(self.current_question) 
         self._load_level_image(self.current_variant) 
-        self._current_level_btn.grid_remove() 
         self._show_level_btn(self.current_question) 
         self.start_task = time.time() 
         _fire_event("level_start", level=self.current_question) 
@@ -719,7 +1033,6 @@ class GameScreen(customtkinter.CTk):
         if self.current_question <= self.max_level:
             self.current_variant = get_variant(self.current_question)
             self._load_level_image(self.current_variant)
-            self._current_level_btn.grid_remove()
             self._show_level_btn(self.current_question)
             self.start_task = time.time()
             _fire_event("level_start", level=self.current_question)
@@ -731,13 +1044,11 @@ class GameScreen(customtkinter.CTk):
     # ── End test ──────────────────────────────────────────────────────────────
 
     def end_test(self):
+        self._hide_tug_panel()
         self._stop_heartbeat()
         self._stop_threads()
         self._reset_timer()
         self.timer_running = False
-        if hasattr(self, "_current_level_btn"):
-            self._current_level_btn.grid_remove()
-
         total_time = float(sum(self.timer_task_all))
         age_real   = int(STATE.age_range_code)
         is_duel    = STATE.current_mode == "competition" or STATE.tournament_mode
@@ -841,13 +1152,13 @@ class GameScreen(customtkinter.CTk):
         stars, star_lbl = star_rating(total_time)
         trophy = customtkinter.CTkFrame(
             self._results_frame, fg_color=CLR.BG,
-            corner_radius=RADIUS.DEFAULT, border_width=2, border_color=CLR.GOLD,
+            corner_radius=RADIUS.DEFAULT, border_width=1, border_color=CLR.BORDER,
         )
         trophy.grid(row=2, column=0, sticky="ew", padx=20, pady=(0, 16))
         trophy.grid_columnconfigure(0, weight=1)
 
         customtkinter.CTkLabel(trophy, text=stars, font=(FONT.P, 28), text_color=CLR.GOLD).grid(row=0, column=0, pady=(16, 2))
-        customtkinter.CTkLabel(trophy, text=f"{total_time:.1f}s", font=(FONT.P, 52, "bold"), text_color=CLR.GOLD).grid(row=1, column=0, pady=(0, 2))
+        customtkinter.CTkLabel(trophy, text=f"{total_time:.1f} seconds", font=(FONT.P, 52, "bold"), text_color=CLR.GOLD).grid(row=1, column=0, pady=(0, 2))
         customtkinter.CTkLabel(trophy, text=star_lbl, font=(FONT.P, 20, "bold"), text_color=CLR.SUCCESS).grid(row=2, column=0, pady=(0, 2))
         customtkinter.CTkLabel(trophy, text="Total Waktu", font=(FONT.P, 13), text_color=CLR.MUTED).grid(row=3, column=0, pady=(0, 16))
 
@@ -857,7 +1168,7 @@ class GameScreen(customtkinter.CTk):
         if is_duel:
             wl = customtkinter.CTkFrame(
                 self._results_frame, fg_color=CLR.BG,
-                corner_radius=RADIUS.DEFAULT, border_width=2, border_color=CLR.SUCCESS,
+                corner_radius=RADIUS.DEFAULT, border_width=1, border_color=CLR.BORDER,
             )
             wl.grid(row=3, column=0, sticky="ew", padx=20, pady=(0, 16))
             wl.grid_columnconfigure(0, weight=1)
@@ -880,9 +1191,9 @@ class GameScreen(customtkinter.CTk):
         slowest_level = insights["slowest_level"]
         slowest_time = insights["slowest_time"]
         insights = (
-            ("Rata-rata/Level", f"{average_time:.1f}s"),
-            ("Tercepat", f"L{fastest_level} · {fastest_time:.1f}s" if fastest_level else "-") ,
-            ("Terlama", f"L{slowest_level} · {slowest_time:.1f}s" if slowest_level else "-") ,
+            ("Rata-rata/Level", f"{average_time:.1f} seconds"),
+            ("Tercepat", f"{fastest_time:.1f} seconds" if fastest_level else "-") ,
+            ("Terlama", f"{slowest_time:.1f} seconds" if slowest_level else "-") ,
             ("Rentang Waktu", f"{fastest_time:.1f}-{slowest_time:.1f}s" if fastest_level else "-"),
         )
         for column, (title, value) in enumerate(insights):
@@ -902,7 +1213,7 @@ class GameScreen(customtkinter.CTk):
             ).grid(row=5, column=0, pady=(16, 6), sticky="w", padx=20)
             customtkinter.CTkLabel(
                 self._results_frame,
-                text="L1 = Pola 1  ·  L2 = Pola 2  ·  L3 = Pola 3  ·  dan seterusnya",
+                text="",
                 font=(FONT.P, 10), text_color=CLR.MUTED,
             ).grid(row=6, column=0, pady=(0, 6), sticky="w", padx=20)
 
@@ -948,7 +1259,7 @@ class GameScreen(customtkinter.CTk):
     def _build_duel_banner(self):
         banner = customtkinter.CTkFrame(
             self._results_frame, fg_color=CLR.CARD,
-            corner_radius=RADIUS.DEFAULT, border_width=2, border_color=CLR.ACCENT,
+            corner_radius=RADIUS.DEFAULT, border_width=1, border_color=CLR.BORDER,
         )
         banner.grid(row=4, column=0, sticky="ew", padx=20, pady=(8, 8))
         banner.grid_columnconfigure(0, weight=1)
@@ -1008,10 +1319,10 @@ class GameScreen(customtkinter.CTk):
 
     def _copy_results(self, total_time):
         lvl = sum(1 for t in self.timer_task_all if t > 0)
-        text = f"BDT | Total: {total_time:.1f}s | Level: {lvl}/{MAX_LEVEL}"
+        text = f"BDT | Total: {total_time:.1f} seconds | Level: {lvl}/{MAX_LEVEL}"
         if self.timer_task_all:
             text += " | " + " ".join(
-                f"L{i + 1}:{t:.1f}s"
+                f"L{i + 1}:{t:.1f} seconds"
                 for i, t in enumerate(self.timer_task_all)
             )
         self.clipboard_clear()
@@ -1089,16 +1400,6 @@ class GameScreen(customtkinter.CTk):
     # ── Level UI ──────────────────────────────────────────────────────────────
 
     def _show_level_btn(self, level: int):
-        self._current_level_btn = customtkinter.CTkLabel(
-            self._top, text=f"Level {level}",
-            font=(FONT.P, 28, "bold"),
-            fg_color=CLR.ACCENT, text_color=CLR.TEXT,
-            corner_radius=RADIUS.DEFAULT,
-        )
-        row = 1 if DISPLAY_HALF else 2
-        self._current_level_btn.grid(
-            row=row, column=0, columnspan=2, padx=20, pady=10, sticky="ew",
-        )
         if hasattr(self, "_status_lbl"):
             self._status_lbl.configure(
                 text=f"MODE: {STATE.current_mode.upper()}  |  LEVEL {level}/{MAX_LEVEL}",
@@ -1121,16 +1422,19 @@ class GameScreen(customtkinter.CTk):
 
     # ── Countdown + celebration ───────────────────────────────────────────────
 
-    def _show_countdown(self, count: int, on_done=None):
+    def _show_countdown(self, count: int, on_done=None, interval_ms: int = 800):
         if count > 0:
             self._countdown_lbl.place(relx=0.5, rely=0.5, anchor="center")
             self._countdown_lbl.configure(text=str(count))
-            self.after(800, lambda: self._show_countdown(count - 1, on_done))
+            self.after(
+                interval_ms,
+                lambda: self._show_countdown(count - 1, on_done, interval_ms),
+            )
         else:
             self._countdown_lbl.configure(text="GO!")
             self.after(400, self._countdown_lbl.place_forget)
             if on_done:
-                on_done()
+                self.after(400, on_done)
 
     def _show_celebration(self, text: str = "HEBAT!", duration: int = 1200):
         self._celebration_lbl.configure(text=text)
@@ -1178,11 +1482,95 @@ class GameScreen(customtkinter.CTk):
 
     def _handle_ws(self, data: dict):
         t = data.get("type", "")
-        if t == "score_update" and data.get("player_num") != STATE.player_num:
+        if t == "tug_pull" and data.get("player_num") != STATE.player_num:
+            sender = int(data.get("player_num", 0))
+            sequence = int(data.get("sequence", 0))
+            last_sequence = self._tug_remote_sequences.get(sender, 0)
+            if sender not in (1, 2) or sequence <= last_sequence:
+                return
+
+            self._tug_remote_sequences[sender] = sequence
+            try:
+                position = float(data.get("position", self._tug_state.position))
+            except (TypeError, ValueError):
+                return
+
+            try:
+                result = self._tug_state.set_position(position)
+            except ValueError:
+                return
+            if result.changed:
+                self._animate_tug_to(
+                    self._tug_visual_position,
+                    result.new_position,
+                )
+                self._tug_label.configure(
+                    text=f"Pemain {sender} menarik ke "
+                         f"{'kanan' if sender == 1 else 'kiri'}"
+                )
+            if result.winner is not None:
+                self._tug_match_finished = True
+                self._show_celebration(
+                    f"PEMAIN {result.winner} MENANG!",
+                    duration=1800,
+                )
+        elif t == "score_update" and data.get("player_num") != STATE.player_num:
             self._opp_level  = data.get("game_score", self._opp_level)
-            self._opp_blocks = data.get("blocks_hit", self._opp_blocks)
             self._opp_name   = data.get("player_name", self._opp_name or "Lawan")
+            sender = int(data.get("player_num", 0))
+
+            blocks_hit = data.get("blocks_hit")
+            try:
+                tug_position = decode_tug_score(int(blocks_hit)) if blocks_hit is not None else None
+            except (TypeError, ValueError):
+                tug_position = None
+            if tug_position is not None:
+                try:
+                    result = self._tug_state.set_position(tug_position)
+                except ValueError:
+                    result = None
+                if result is not None and result.changed:
+                    self._animate_tug_to(
+                        self._tug_visual_position,
+                        result.new_position,
+                    )
+                    self._tug_label.configure(text=f"Pemain {sender} menarik")
+                if result is not None and result.winner is not None:
+                    self._tug_match_finished = True
+                    self._show_celebration(
+                        f"PEMAIN {result.winner} MENANG!",
+                        duration=1800,
+                    )
+            else:
+                self._opp_blocks = blocks_hit if blocks_hit is not None else self._opp_blocks
             self._refresh_opp_badge()
+            tug_position = data.get("tug_position")
+            tug_sequence = data.get("tug_sequence")
+            if tug_position is not None and tug_sequence is not None:
+                sender = int(data.get("player_num", 0))
+                sequence = int(tug_sequence)
+                last_sequence = self._tug_remote_sequences.get(sender, 0)
+                if sender in (1, 2) and sequence > last_sequence:
+                    self._tug_remote_sequences[sender] = sequence
+                    try:
+                        position = float(tug_position)
+                        result = self._tug_state.set_position(position)
+                    except (TypeError, ValueError):
+                        result = None
+                    if result is not None and result.changed:
+                        self._animate_tug_to(
+                            self._tug_visual_position,
+                            result.new_position,
+                        )
+                        self._tug_label.configure(
+                            text=f"Pemain {sender} menarik"
+                        )
+                    if result is not None and result.winner is not None:
+                        self._tug_match_finished = True
+                        self._show_celebration(
+                            f"PEMAIN {result.winner} MENANG!",
+                            duration=1800,
+                        )
         elif t == "GAME_OVER" and data.get("player_num") != STATE.player_num:
             self._opp_finished = True
             self._refresh_opp_badge()
@@ -1198,11 +1586,14 @@ class GameScreen(customtkinter.CTk):
     def _try_start_competition(self):
         if not STATE.is_multiplayer or not self._pending_match_start:
             return
+        if self._voice_preview_active:
+            return
         self._pending_match_start = False
         self.button_0.grid_remove()
+        self._voice_preview_btn.grid_remove()
+        self._show_tug_panel()
         self._show_level_btn(self.current_question)
-        threading.Thread(target=lambda: play_sfx("countdown"), daemon=True).start()
-        self._show_countdown(3, on_done=self._start_game)
+        self._begin_match_countdown()
 
     def _refresh_opp_badge(self):
         if not STATE.is_multiplayer or not hasattr(self, "_opp_badge"):
@@ -1212,7 +1603,7 @@ class GameScreen(customtkinter.CTk):
         if self._opp_finished:
             self._opp_badge.configure(text=f"{name}: Selesai!", text_color=CLR.SUCCESS)
         else:
-            t = f" ({self._opp_blocks}s)" if self._opp_blocks else ""
+            t = f" ({self._opp_blocks} seconds)" if self._opp_blocks else ""
             self._opp_badge.configure(text=f"{name}: {lvl}{t}", text_color=CLR.ACCENT)
 
     # ── Heartbeat ─────────────────────────────────────────────────────────────
@@ -1240,6 +1631,7 @@ class GameScreen(customtkinter.CTk):
     # ── Navigation ────────────────────────────────────────────────────────────
 
     def _retry(self):
+        self._reset_tug_state()
         STATE.reset_opponent()
         STATE.close_ws()
         self.destroy()
@@ -1255,6 +1647,7 @@ class GameScreen(customtkinter.CTk):
         _launch_game(self._model, self._face_assets)
 
     def _switch_player(self):
+        self._reset_tug_state()
         STATE.full_reset()
         self.destroy()
         _relaunch_from_input(self._model, self._face_assets)
@@ -1262,6 +1655,7 @@ class GameScreen(customtkinter.CTk):
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 
     def _on_close(self):
+        self._reset_tug_state()
         self._stop_heartbeat()
         self._stop_threads()
         STATE.close_ws()

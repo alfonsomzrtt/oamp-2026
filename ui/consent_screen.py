@@ -90,18 +90,21 @@ class ConsentScreen(customtkinter.CTkToplevel):
         self.geometry(f"{w}x{h}+{x}+{y}")
 
     def _build_ui(self):
+        self.configure(fg_color=CLR.CARD)
         customtkinter.CTkLabel(
             self,
             text="Formulir Persetujuan Pengguna & Kebijakan Privasi",
             font=customtkinter.CTkFont(size=18, weight="bold"),
             text_color=CLR.TEXT,
-        ).pack(pady=(15, 5))
+            fg_color=CLR.CARD,
+        ).pack(pady=(16, 10), padx=20, anchor="w")
 
         # Scrollable consent text
         textbox = customtkinter.CTkTextbox(
             self, width=600, height=320,
             fg_color=CLR.CARD, text_color=CLR.TEXT,
-            corner_radius=RADIUS.DEFAULT,
+            corner_radius=RADIUS.DEFAULT, border_width=1,
+            border_color=CLR.BORDER,
             font=customtkinter.CTkFont(family=FONT.P, size=13),
         )
         textbox.pack(pady=5, padx=20)
@@ -119,6 +122,8 @@ class ConsentScreen(customtkinter.CTkToplevel):
             text_color=CLR.TEXT,
             fg_color=CLR.ACCENT,
             hover_color=CLR.ACCENT2,
+            border_color=CLR.BORDER,
+            corner_radius=RADIUS.SMALL,
         ).pack(pady=12)
 
         # Action buttons
@@ -127,14 +132,17 @@ class ConsentScreen(customtkinter.CTkToplevel):
 
         customtkinter.CTkButton(
             btn_row, text="Tolak & Keluar",
-            fg_color=CLR.DANGER, hover_color=CLR.DANGER_HOVER,
+            fg_color=CLR.CARD, hover_color=CLR.SUBTLE_BG,
+            border_width=1, border_color=CLR.BORDER,
+            text_color=CLR.TEXT, corner_radius=RADIUS.DEFAULT,
             command=self._on_cancel, width=140,
         ).pack(side="left", padx=10)
 
         self._accept_btn = customtkinter.CTkButton(
             btn_row, text="Setuju & Lanjutkan",
             state="disabled",
-            fg_color=CLR.SUCCESS, hover_color=CLR.SUCCESS_HOVER,
+            fg_color=CLR.ACCENT, hover_color=CLR.ACCENT2,
+            text_color=CLR.FROST, corner_radius=RADIUS.DEFAULT,
             command=self._on_accept_click, width=160,
         )
         self._accept_btn.pack(side="right", padx=10)

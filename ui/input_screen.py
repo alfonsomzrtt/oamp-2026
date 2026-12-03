@@ -83,19 +83,22 @@ class InputScreen(customtkinter.CTk):
     # ── Title bar ─────────────────────────────────────────────────────────────
 
     def _build_title_bar(self):
-        bar = customtkinter.CTkFrame(self, fg_color=CLR.CARD, corner_radius=0, height=64)
+        bar = customtkinter.CTkFrame(
+            self, fg_color=CLR.CARD, corner_radius=0, height=68,
+            border_width=1, border_color=CLR.SUBTLE_BORDER,
+        )
         bar.grid(row=0, column=0, sticky="ew")
         bar.grid_columnconfigure(0, weight=1)
         bar.grid_propagate(False)
 
         customtkinter.CTkLabel(
             bar, text="BLOCK DESIGN TEST",
-            font=(FONT.P, 22, "bold"), text_color=CLR.TEXT,
+            font=(FONT.P, 20, "bold"), text_color=CLR.ACCENT,
         ).grid(row=0, column=0, padx=20, sticky="w")
 
         customtkinter.CTkLabel(
             bar, text="Otak Atik Tournament",
-            font=(FONT.P, 12), text_color=CLR.ACCENT,
+            font=(FONT.P, 11), text_color=CLR.MUTED,
         ).grid(row=1, column=0, padx=20, sticky="w")
 
         actions = customtkinter.CTkFrame(bar, fg_color="transparent")
@@ -114,11 +117,12 @@ class InputScreen(customtkinter.CTk):
             command=lambda: self._on_mode_change("competition"),
             font=(FONT.P, 11, "bold"),
             corner_radius=RADIUS.SMALL, height=32, width=80,
-            state="disabled",
+            state="normal",
         )
         self._btn_competition.pack(side="left", padx=(0, 10))
 
-        theme_label = "Light" if STATE.current_mode == "dark" else "Dark"
+        from config import THEME
+        theme_label = "Light" if THEME == "dark" else "Dark"
         self._theme_btn = customtkinter.CTkButton(
             actions, text=theme_label,
             command=self._toggle_theme,
@@ -141,7 +145,6 @@ class InputScreen(customtkinter.CTk):
         px = 20
         self._build_uid_section(content, px)
         self._uid_card.grid_remove()
-        self._build_local_participant_section(content, px)
         self._build_camera_section(content, px)
         self._build_action_buttons(content, px)
 
@@ -205,52 +208,6 @@ class InputScreen(customtkinter.CTk):
             height=24, width=56, corner_radius=RADIUS.SMALL,
         )
         self._reset_btn.grid(row=0, column=1, sticky="e")
-
-    def _build_local_participant_section(self, parent, px):
-        card = customtkinter.CTkFrame(
-            parent, fg_color=CLR.CARD, corner_radius=RADIUS.DEFAULT,
-            border_width=1, border_color=CLR.SUBTLE_BORDER,
-        )
-        card.grid(row=0, column=0, sticky="ew", padx=px, pady=(16, 10))
-        card.grid_columnconfigure(1, weight=1)
-
-        customtkinter.CTkLabel(
-            card, text="DATA PESERTA",
-            font=(FONT.P, 13, "bold"), text_color=CLR.ACCENT,
-        ).grid(row=0, column=0, columnspan=3, padx=14, pady=(12, 8), sticky="w")
-
-        customtkinter.CTkLabel(
-            card, text="Nama", font=(FONT.P, 12, "bold"), text_color=CLR.TEXT,
-        ).grid(row=1, column=0, padx=(14, 8), pady=5, sticky="w")
-        self._name_entry = customtkinter.CTkEntry(
-            card, placeholder_text="Nama peserta", height=38,
-            font=(FONT.P, 13), border_width=1,
-        )
-        self._name_entry.grid(row=1, column=1, columnspan=2, padx=(0, 14), pady=5, sticky="ew")
-        self._name_entry.bind("<Return>", lambda _event: self._on_start())
-
-        customtkinter.CTkLabel(
-            card, text="Usia", font=(FONT.P, 12, "bold"), text_color=CLR.TEXT,
-        ).grid(row=2, column=0, padx=(14, 8), pady=(5, 12), sticky="w")
-        self._age_entry = customtkinter.CTkEntry(
-            card, placeholder_text="Tahun", height=38, width=100,
-            font=(FONT.P, 13), border_width=1,
-        )
-        self._age_entry.grid(row=2, column=1, padx=(0, 8), pady=(5, 12), sticky="w")
-        self._age_entry.bind("<Return>", lambda _event: self._on_start())
-
-        self._gender_entry = customtkinter.CTkComboBox(
-            card,
-            values=["Pilih jenis kelamin", "Laki-laki", "Perempuan", "Lainnya/Tidak menjawab"],
-            height=38, font=(FONT.P, 12), state="readonly",
-        )
-        self._gender_entry.set("Pilih jenis kelamin")
-        self._gender_entry.grid(row=2, column=2, padx=(0, 14), pady=(5, 12), sticky="ew")
-
-        customtkinter.CTkLabel(
-            card, text="Data disimpan lokal setelah tes selesai.",
-            font=(FONT.P, 10), text_color=CLR.MUTED,
-        ).grid(row=3, column=0, columnspan=3, padx=14, pady=(0, 10), sticky="w")
 
     def _build_camera_section(self, parent, px):
         cam_card = customtkinter.CTkFrame(
@@ -436,14 +393,14 @@ class InputScreen(customtkinter.CTk):
         )
         self._duel_btn.grid(row=0, column=0, padx=(0, 6), sticky="ew")
 
-        self._tournament_btn = customtkinter.CTkButton(
-            self._mode_frame, text="Turnamen",
-            command=self._start_tournament,
-            font=(FONT.P, 14, "bold"),
-            fg_color=CLR.CARD, hover_color=CLR.ACCENT,
-            text_color=CLR.TEXT, corner_radius=RADIUS.DEFAULT, height=56,
-        )
-        self._tournament_btn.grid(row=0, column=1, padx=(6, 0), sticky="ew")
+        # self._tournament_btn = customtkinter.CTkButton(
+        #     self._mode_frame, text="Turnamen",
+        #     command=self._start_tournament,
+        #     font=(FONT.P, 14, "bold"),
+        #     fg_color=CLR.CARD, hover_color=CLR.ACCENT,
+        #     text_color=CLR.TEXT, corner_radius=RADIUS.DEFAULT, height=56,
+        # )
+        # self._tournament_btn.grid(row=0, column=1, padx=(6, 0), sticky="ew")
 
     # ── QR init ───────────────────────────────────────────────────────────────
 
@@ -828,7 +785,7 @@ class InputScreen(customtkinter.CTk):
                 )
 
     def _reset_scan(self):
-        STATE.reset_participant()
+        STATE.current_participant_uid = ""
         STATE.tournament_mode = False
         self._uid_entry.set("")
         self._participant_info.configure(text="Belum ada peserta", text_color=CLR.MUTED)
@@ -857,38 +814,40 @@ class InputScreen(customtkinter.CTk):
             fg_color=CLR.ACCENT if is_training else CLR.BG,
         )
         self._btn_competition.configure(
+            state="normal",
             fg_color=CLR.ACCENT if not is_training else CLR.BG,
         )
         self._uid_required = not is_training
-        self._start_btn.configure(
-            text="Mulai Latihan" if is_training else "MULAI TES",
-        )
+        if is_training:
+            self._start_btn.configure(text="Mulai Latihan")
+            self._start_btn.grid()
+            self._mode_frame.grid_remove()
+        else:
+            self._start_btn.grid_remove()
+            self._mode_frame.grid()
+            self._duel_btn.configure(
+                state="normal",
+                fg_color=CLR.ACCENT,
+                hover_color=CLR.ACCENT2,
+            )
+            self._tournament_btn.configure(
+                state="disabled",
+                fg_color=CLR.SUBTLE_BORDER,
+                hover_color=CLR.SUBTLE_BORDER,
+            )
 
     # ── Action callbacks ──────────────────────────────────────────────────────
 
     def _on_start(self):
-        import tkinter.messagebox as messagebox
-        name = self._name_entry.get().strip()
-        age_text = self._age_entry.get().strip()
-        gender = self._gender_entry.get().strip()
-        try:
-            if not name:
-                raise ValueError("Nama peserta wajib diisi")
-            age = int(age_text)
-            if not 3 <= age <= 120:
-                raise ValueError("Usia harus berada antara 3 dan 120 tahun")
-            if gender == "Pilih jenis kelamin":
-                raise ValueError("Pilih jenis kelamin terlebih dahulu")
-
-            STATE.nick_name = name
-            STATE.age_range_code = age
-            STATE.gender_code = gender
-            STATE.current_participant_uid = ""
-            self.destroy()
-        except ValueError as e:
-            messagebox.showerror("Input Error", str(e))
+        if STATE.current_mode == "competition":
+            self._start_duel()
+            return
+        self.destroy()
 
     def _start_duel(self):
+        import uuid
+        if not STATE.current_participant_uid:
+            STATE.current_participant_uid = f"LOCAL-{uuid.uuid4().hex[:12].upper()}"
         STATE.tournament_mode = False
         self.destroy()
 
@@ -897,12 +856,15 @@ class InputScreen(customtkinter.CTk):
         self.destroy()
 
     def _toggle_theme(self):
-        from ui.theme import set_theme
+        from ui.theme import set_theme, restart_application
         from config import THEME
         new = "light" if THEME == "dark" else "dark"
-        set_theme(new)
-        import tkinter.messagebox as mb
-        mb.showinfo("Tema Diubah", "Restart aplikasi untuk menerapkan tema baru.")  
+        if set_theme(new):
+            self._preview_running = False
+            self._stop_block_test_worker()
+            restart_application()
+            self.destroy()
+            sys.exit(0)
 
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 

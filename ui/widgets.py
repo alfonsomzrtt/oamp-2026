@@ -24,14 +24,14 @@ class UIDEntryFrame(customtkinter.CTkFrame):
         self._entry = customtkinter.CTkEntry(
             self,
             width=200,
-            height=52,
+            height=42,
             corner_radius=RADIUS.DEFAULT,
-            font=(FONT.P, 26),
+            font=(FONT.P, 16),
             justify="center",
             placeholder_text="Ketik atau scan UID...",
-            border_width=2,
-            border_color=CLR.SUBTLE_BORDER,
-            fg_color=CLR.BG,
+            border_width=1,
+            border_color=CLR.BORDER,
+            fg_color=CLR.CARD,
             text_color=CLR.TEXT,
         )
         self._entry.grid(row=0, column=0, sticky="ew")
@@ -48,6 +48,84 @@ class UIDEntryFrame(customtkinter.CTkFrame):
 
     def focus(self):
         self._entry.focus_set()
+
+
+# ── Participant entry fields ─────────────────────────────────────────────────
+
+class ParticipantTextboxFrame(customtkinter.CTkFrame):
+    def __init__(
+        self,
+        master,
+        title: str,
+        placeholder: str = "",
+        height: int = 38,
+        width: int = 100,
+    ):
+        super().__init__(master, fg_color="transparent")
+        self.grid_columnconfigure(0, weight=1)
+
+        customtkinter.CTkLabel(
+            self,
+            text=title,
+            font=(FONT.P, 12, "bold"),
+            text_color=CLR.TEXT,
+        ).grid(row=0, column=0, padx=(0, 8), sticky="w")
+
+        self.textbox = customtkinter.CTkEntry(
+            self,
+            placeholder_text=placeholder,
+            height=height,
+            width=width,
+            font=(FONT.P, 13),
+            border_width=1,
+            border_color=CLR.BORDER,
+            fg_color=CLR.CARD,
+            corner_radius=RADIUS.DEFAULT,
+        )
+        self.textbox.grid(row=1, column=0, pady=(5, 0), sticky="ew")
+
+    def get(self) -> str:
+        return self.textbox.get().strip()
+
+    def set(self, text: str):
+        self.textbox.delete(0, "end")
+        self.textbox.insert(0, text)
+
+    def bind_return(self, callback):
+        self.textbox.bind("<Return>", lambda _event: callback())
+
+
+class ParticipantRadiobuttonFrame(customtkinter.CTkFrame):
+    def __init__(
+        self,
+        master,
+        title: str,
+        values: list[str],
+    ):
+        super().__init__(master, fg_color="transparent")
+
+        customtkinter.CTkLabel(
+            self,
+            text=title,
+            font=(FONT.P, 12, "bold"),
+            text_color=CLR.TEXT,
+        ).pack(anchor="w", pady=(0, 5))
+
+        self.variable = customtkinter.StringVar(value="")
+        for value in values:
+            customtkinter.CTkRadioButton(
+                self,
+                text=value,
+                value=value,
+                variable=self.variable,
+                font=(FONT.P, 12),
+            ).pack(side="left", padx=(0, 12))
+
+    def get(self) -> str:
+        return self.variable.get().strip()
+
+    def set(self, value: str):
+        self.variable.set(value if value in ("Laki-laki", "Perempuan") else "")
 
 
 # ── Section label ─────────────────────────────────────────────────────────────
@@ -91,7 +169,7 @@ class BorderedImageFrame(customtkinter.CTkFrame):
             master,
             border_width=border_width,
             border_color=border_color,
-            fg_color=CLR.BG,
+            fg_color=CLR.CARD,
             corner_radius=RADIUS.DEFAULT,
             **kwargs,
         )
@@ -116,16 +194,19 @@ class StatCard(customtkinter.CTkFrame):
             **kwargs,
         )
         self.grid_columnconfigure(0, weight=1)
+        self.grid_propagate(False)
+        self.configure(height=74)
 
         customtkinter.CTkLabel(
             self, text=title,
-            font=(FONT.P, 12), text_color=CLR.MUTED,
-        ).grid(row=0, column=0, pady=(12, 0))
+            font=(FONT.P, 11), text_color=CLR.MUTED,
+        ).grid(row=0, column=0, padx=6, pady=(8, 2), sticky="ew")
 
         customtkinter.CTkLabel(
             self, text=value,
-            font=(FONT.P, 20, "bold"), text_color=CLR.TEXT,
-        ).grid(row=1, column=0, pady=(0, 12))
+            font=(FONT.P, 13, "bold"), text_color=CLR.TEXT,
+            wraplength=150, justify="center",
+        ).grid(row=1, column=0, padx=6, pady=(0, 8), sticky="ew")
 
 
 # ── Level progress bar row ────────────────────────────────────────────────────
@@ -159,6 +240,6 @@ class LevelTimeRow(customtkinter.CTkFrame):
         ).place(relx=0, rely=0, relwidth=fill_pct, relheight=1.0)
 
         customtkinter.CTkLabel(
-            self, text=f"{time_sec:.1f}s",
-            font=(FONT.P, 12, "bold"), text_color=CLR.TEXT, width=50,
+            self, text=f"{time_sec:.1f} seconds",
+            font=(FONT.P, 12, "bold"), text_color=CLR.TEXT, width=90,
         ).grid(row=0, column=2, padx=(6, 0))

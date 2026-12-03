@@ -68,6 +68,14 @@ HIDE_CAMERA    = _get_bool("HIDE_CAMERA", False)
 THEME          = os.getenv("THEME", "dark").lower()
 DEBUG_MODE     = _get_bool("DEBUG_MODE", False)
 
+# ── Tug of war ────────────────────────────────────────────────────────────────
+
+TUG_PULL_STEP = _get_float("TUG_PULL_STEP", 0.12, min_val=0.01, max_val=1.0)
+TUG_MAX_POSITION = _get_float("TUG_MAX_POSITION", 1.0, min_val=0.01, max_val=10.0)
+TUG_REQUIRED_FRAMES = _get_int("TUG_REQUIRED_FRAMES", 5, min_val=1, max_val=60)
+TUG_COOLDOWN_MS = _get_int("TUG_COOLDOWN_MS", 800, min_val=0, max_val=10000)
+TUG_ANIMATION_MS = _get_int("TUG_ANIMATION_MS", 400, min_val=50, max_val=3000)
+
 
 # ── Camera ────────────────────────────────────────────────────────────────────
 
@@ -232,7 +240,7 @@ ASSET_PATHS = {
     "task_0Bx": FILES_DIR / "TEST_1000x1000" / "0Bx.jpg",
     "task_09":  FILES_DIR / "TEST_1000x1000" / "09.jpg",
     # Face labels 50x50
-    **{f"face_{i:02d}": FILES_DIR / "LABEL_50x50" / f"{i:02d}.png" for i in range(1, 7)},
+    **{f"face_{i:02d}": FILES_DIR / "TEST_100x100" / f"{i:02d}.png" for i in range(1, 7)},
     # Block thumbnails 100x100
     **{f"img_{i:02d}":  FILES_DIR / "TEST_100x100" / f"{i:02d}.jpg" for i in range(10)},
 }
