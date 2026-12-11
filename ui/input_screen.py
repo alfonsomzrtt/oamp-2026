@@ -384,6 +384,18 @@ class InputScreen(customtkinter.CTk):
         self._mode_frame.grid_columnconfigure((0, 1), weight=1)
         self._mode_frame.grid_remove()
 
+        self._competition_identity = customtkinter.CTkLabel(
+            self._mode_frame,
+            text="",
+            font=(FONT.P, 12),
+            text_color=CLR.MUTED,
+            justify="left",
+            anchor="w",
+        )
+        self._competition_identity.grid(
+            row=0, column=0, columnspan=2, sticky="ew", pady=(0, 10),
+        )
+
         self._duel_btn = customtkinter.CTkButton(
             self._mode_frame, text="Duel 1v1",
             command=self._start_duel,
@@ -391,7 +403,7 @@ class InputScreen(customtkinter.CTk):
             fg_color=CLR.ACCENT, hover_color=CLR.ACCENT2,
             text_color=CLR.TEXT, corner_radius=RADIUS.DEFAULT, height=56,
         )
-        self._duel_btn.grid(row=0, column=0, padx=(0, 6), sticky="ew")
+        self._duel_btn.grid(row=1, column=0, padx=(0, 6), sticky="ew")
 
         # self._tournament_btn = customtkinter.CTkButton(
         #     self._mode_frame, text="Turnamen",
@@ -825,6 +837,7 @@ class InputScreen(customtkinter.CTk):
         else:
             self._start_btn.grid_remove()
             self._mode_frame.grid()
+            self._refresh_competition_identity()
             self._duel_btn.configure(
                 state="normal",
                 fg_color=CLR.ACCENT,
@@ -834,6 +847,22 @@ class InputScreen(customtkinter.CTk):
                 state="disabled",
                 fg_color=CLR.SUBTLE_BORDER,
                 hover_color=CLR.SUBTLE_BORDER,
+            )
+
+    def _refresh_competition_identity(self):
+        """Show which manually entered participant will enter this duel."""
+        name = STATE.nick_name.strip()
+        age = STATE.age_range_code
+        gender = STATE.gender_code.strip()
+        if name and age and gender:
+            self._competition_identity.configure(
+                text=f"Peserta kompetisi: {name}  |  {age} tahun  |  {gender}\n"
+                     "ID pemain untuk room dibuat otomatis dari sesi ini."
+            )
+        else:
+            self._competition_identity.configure(
+                text="Data peserta belum lengkap. Kembali dan isi nama, usia, "
+                     "serta jenis kelamin terlebih dahulu."
             )
 
     # ── Action callbacks ──────────────────────────────────────────────────────
@@ -846,7 +875,18 @@ class InputScreen(customtkinter.CTk):
 
     def _start_duel(self):
         import uuid
+        if (not STATE.nick_name.strip() or not STATE.age_range_code
+                or not STATE.gender_code.strip()):
+            import tkinter.messagebox as messagebox
+            messagebox.showerror(
+                "Data peserta belum lengkap",
+                "Isi nama, usia, dan jenis kelamin sebelum masuk ke kompetisi.",
+                parent=self,
+            )
+            return
         if not STATE.current_participant_uid:
+            # A temporary participant ID links this player's identity to their
+            # room slot (P1/P2) and submitted result for this competition run.
             STATE.current_participant_uid = f"LOCAL-{uuid.uuid4().hex[:12].upper()}"
         STATE.tournament_mode = False
         self.destroy()

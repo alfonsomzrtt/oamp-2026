@@ -99,6 +99,5 @@ class TugStateTests(unittest.TestCase):
     def test_legacy_blocks_hit_is_not_decoded_as_tug_position(self):
         self.assertIsNone(decode_tug_score(12))
 
-
 if __name__ == "__main__":
     unittest.main()

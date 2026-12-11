@@ -6,6 +6,7 @@ Semua widget di sini tidak punya state game — murni presentasi.
 
 from __future__ import annotations
 import customtkinter
+from core.random_pattern import Pattern, render_pattern
 from ui.theme import CLR, FONT, RADIUS
 
 
@@ -243,3 +244,61 @@ class LevelTimeRow(customtkinter.CTkFrame):
             self, text=f"{time_sec:.1f} seconds",
             font=(FONT.P, 12, "bold"), text_color=CLR.TEXT, width=90,
         ).grid(row=0, column=2, padx=(6, 0))
+
+
+class PatternResultRow(customtkinter.CTkFrame):
+    """A results row with the rendered question pattern, status, and time."""
+
+    def __init__(
+        self,
+        master,
+        pattern: Pattern,
+        status: str,
+        time_seconds: float | None,
+        **kwargs,
+    ):
+        super().__init__(
+            master,
+            fg_color=CLR.BG,
+            corner_radius=RADIUS.DEFAULT,
+            border_width=1,
+            border_color=CLR.BORDER,
+            **kwargs,
+        )
+        self.grid_columnconfigure(1, weight=1)
+        self._pattern_image = customtkinter.CTkImage(
+            light_image=render_pattern(pattern, size=96),
+            size=(96, 96),
+        )
+
+        customtkinter.CTkLabel(
+            self, text="", image=self._pattern_image,
+        ).grid(row=0, column=0, rowspan=2, padx=10, pady=8)
+        customtkinter.CTkLabel(
+            self,
+            text=f"Level {pattern.level} - {pattern.pattern_id}",
+            font=(FONT.P, 13, "bold"),
+            text_color=CLR.TEXT,
+            anchor="w",
+        ).grid(row=0, column=1, sticky="ew", padx=(0, 10), pady=(8, 2))
+
+        if status == "completed" and time_seconds is not None:
+            detail = f"Selesai - {time_seconds:.2f} detik"
+            detail_color = CLR.SUCCESS
+        elif status == "skipped":
+            detail = "Dilewati - waktu tidak tercatat"
+            detail_color = CLR.MUTED
+        elif status == "in_progress":
+            detail = "Sedang dikerjakan"
+            detail_color = CLR.WARNING
+        else:
+            detail = "Belum dikerjakan"
+            detail_color = CLR.MUTED
+
+        customtkinter.CTkLabel(
+            self,
+            text=detail,
+            font=(FONT.P, 11),
+            text_color=detail_color,
+            anchor="w",
+        ).grid(row=1, column=1, sticky="ew", padx=(0, 10), pady=(0, 8))
