@@ -6,8 +6,47 @@ from __future__ import annotations
 import time
 import threading
 from typing import Callable
+from urllib.parse import quote
 from config import API_SERVER_URL
 from api.client import get, post, save_backup, fire_async
+
+
+def search_participants(
+    query: str,
+    limit: int = 10,
+    callback: Callable[[bool, list[dict]], None] | None = None,
+):
+    """
+    GET /api/v1/participants/search?q=<query>&limit=<limit> — non-blocking.
+    callback(ok: bool, results: list[dict]) dipanggil dari daemon thread.
+    """
+    cleaned = (query or "").strip()
+    if not cleaned or not API_SERVER_URL:
+        if callback:
+            callback(False if not API_SERVER_URL else True, [])
+        return
+
+    bounded_limit = max(1, min(int(limit), 20))
+    url = f"{API_SERVER_URL}/api/v1/participants/search?q={quote(cleaned)}&limit={bounded_limit}"
+
+    def _do():
+        ok, payload = get(url)
+        if not ok:
+            if callback:
+                callback(False, [])
+            return
+        if isinstance(payload, dict):
+            rows = payload.get("data", [])
+        elif isinstance(payload, list):
+            rows = payload
+        else:
+            rows = []
+        if not isinstance(rows, list):
+            rows = []
+        if callback:
+            callback(True, [r for r in rows if isinstance(r, dict)])
+
+    threading.Thread(target=_do, daemon=True).start()
 
 
 def verify(uid: str, callback: Callable[[bool, dict], None]):

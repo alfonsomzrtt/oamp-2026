@@ -8,8 +8,10 @@ STATE.current_room_code dan STATE.player_num sudah terisi.
 """
 
 from __future__ import annotations
+import queue
 import threading
 import time
+import tkinter as tk
 
 import customtkinter
 
@@ -36,9 +38,13 @@ class RoomScreen(customtkinter.CTk):
         self._player_num: int | None = None
         self._polling    = False
         self._i_am_ready = False
+        self._ui_callbacks: queue.SimpleQueue = queue.SimpleQueue()
+        self._ui_dispatch_job = None
+        self._closing = False
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._build_ui()
+        self._schedule_ui_dispatch()
         self._refresh_rooms()
         maximize_window(self)
 
@@ -280,11 +286,36 @@ class RoomScreen(customtkinter.CTk):
         def _worker():
             try:
                 result = fn()
-                self.after(0, lambda r=result: on_success(r))
+                self._ui_callbacks.put(lambda r=result: on_success(r))
             except Exception as e:
                 cb = on_error or self._show_err
-                self.after(0, lambda m=str(e): cb(m))
+                self._ui_callbacks.put(lambda m=str(e): cb(m))
         threading.Thread(target=_worker, daemon=True).start()
+
+    def _schedule_ui_dispatch(self):
+        if self._closing:
+            return
+        try:
+            self._ui_dispatch_job = self.after(25, self._drain_ui_callbacks)
+        except tk.TclError:
+            self._ui_dispatch_job = None
+
+    def _drain_ui_callbacks(self):
+        self._ui_dispatch_job = None
+        if self._closing:
+            return
+        while True:
+            try:
+                callback = self._ui_callbacks.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                callback()
+            except Exception as exc:
+                print(f">>> [ROOM] UI callback failed: {exc}")
+            if self._closing:
+                return
+        self._schedule_ui_dispatch()
 
     def _show_err(self, msg: str):
         import tkinter.messagebox as mb
@@ -402,6 +433,10 @@ class RoomScreen(customtkinter.CTk):
             self._player_num = 1 if player1_uid == STATE.current_participant_uid else 2
         else:
             self._player_num = 1 if room.get("player1_name") == STATE.nick_name else 2
+        print(
+            f">>> [ROOM] Assigned local slot P{self._player_num} "
+            f"in room {self._room_code}"
+        )
         self._connect_ws()
         self._show_lobby(room)
 
@@ -534,10 +569,7 @@ class RoomScreen(customtkinter.CTk):
                 data = None if resp.status_code == 404 else resp.json()
             except Exception:
                 data = "__error__"
-            try:
-                self.after(0, lambda d=data: self._handle_poll(d))
-            except Exception:
-                pass
+            self._ui_callbacks.put(lambda d=data: self._handle_poll(d))
         threading.Thread(target=_worker, daemon=True).start()
 
     def _handle_poll(self, room):
@@ -583,10 +615,7 @@ class RoomScreen(customtkinter.CTk):
         STATE.ws_client.connect()
 
     def _on_ws_message(self, data: dict):
-        try:
-            self.after(0, lambda d=data: self._handle_ws(d))
-        except Exception:
-            pass
+        self._ui_callbacks.put(lambda d=data: self._handle_ws(d))
 
     def _handle_ws(self, data: dict):
         msg_type = data.get("type", "")
@@ -620,3 +649,13 @@ class RoomScreen(customtkinter.CTk):
             except Exception:
                 pass
         self.destroy()
+
+    def destroy(self):
+        self._closing = True
+        if self._ui_dispatch_job:
+            try:
+                self.after_cancel(self._ui_dispatch_job)
+            except Exception:
+                pass
+            self._ui_dispatch_job = None
+        super().destroy()

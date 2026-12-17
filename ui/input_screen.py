@@ -22,14 +22,15 @@ from config import (
 from state import STATE
 from ui.theme import CLR, FONT, RADIUS, maximize_window
 from ui.window_utils import maximize_window
-from ui.widgets import UIDEntryFrame
+from ui.widgets import ParticipantSearchBarFrame
 from core.camera import (
     open_camera, release_camera, read_frame,
     enumerate_cameras, apply_calibration, apply_transforms,
 )
+from core.face_id import LocalFaceStore, RealSenseIDProvider
 from core.game_logic import save_env_value
 from core.detection import DetectionThread, DetectionResult
-from api.participants import verify as verify_participant
+from api.participants import search_participants, verify as verify_participant
 from api.tournament import check_active_match
 
 
@@ -55,16 +56,15 @@ class InputScreen(customtkinter.CTk):
         self._current_imgtk   = None
         self._detecting_cams   = True
         self._available_cams: list[int] = []
-        self._cek_in_progress  = False
         self._block_test_active = False
         self._block_test_frame_q = queue.Queue(maxsize=2)
         self._block_test_result_q = queue.Queue(maxsize=2)
         self._block_test_worker: DetectionThread | None = None
         self._block_test_result: DetectionResult | None = None
-        self._qr_detector      = None
-        self._qr_available     = False
-        self._qr_last_ts       = 0.0
-        self._qr_cooldown      = 3.0
+        self._search_seq       = 0
+        self._face_op_in_progress = False
+        self._face_store          = LocalFaceStore()
+        self._face_id             = RealSenseIDProvider(store=self._face_store)
 
         # mirror state (local, synced to STATE on save)
         self._mirror_x = STATE.camera_mirror_x
@@ -75,7 +75,6 @@ class InputScreen(customtkinter.CTk):
 
         self._build_title_bar()
         self._build_content()
-        self._init_qr()
         self._update_mode_buttons()
         maximize_window(self)
         maximize_window(self)
@@ -144,7 +143,6 @@ class InputScreen(customtkinter.CTk):
 
         px = 20
         self._build_uid_section(content, px)
-        self._uid_card.grid_remove()
         self._build_camera_section(content, px)
         self._build_action_buttons(content, px)
 
@@ -155,59 +153,105 @@ class InputScreen(customtkinter.CTk):
         )
         self._uid_card = card
         card.grid(row=0, column=0, sticky="ew", padx=px, pady=(16, 10))
+        card.grid_columnconfigure(0, weight=1)
 
+        # Row 0: Name Search Bar + Scan Wajah (F455) + Toggle Manual UID/QR
         top = customtkinter.CTkFrame(card, fg_color="transparent")
         top.grid(row=0, column=0, sticky="ew", padx=14, pady=(14, 0))
         top.grid_columnconfigure(1, weight=1)
 
         customtkinter.CTkLabel(
-            top, text="UID", font=(FONT.P, 13, "bold"),
-            text_color=CLR.ACCENT, width=32,
-        ).grid(row=0, column=0, padx=(0, 8))
+            top, text="PESERTA", font=(FONT.P, 12, "bold"),
+            text_color=CLR.ACCENT, width=62, anchor="w",
+        ).grid(row=0, column=0, padx=(0, 8), sticky="n", pady=(8, 0))
 
-        self._uid_entry = UIDEntryFrame(top)
-        self._uid_entry.grid(row=0, column=1, sticky="ew", padx=(0, 8))
-        self._uid_entry.bind_return(self._cek_uid)
+        self._search_bar = ParticipantSearchBarFrame(
+            top,
+            on_search=self._on_name_search,
+            on_select=self._on_participant_selected,
+        )
+        self._search_bar.grid(row=0, column=1, sticky="ew", padx=(0, 8))
 
-        self._cek_btn = customtkinter.CTkButton(
-            top, text="CEK", command=self._cek_uid,
-            font=(FONT.P, 13, "bold"),
+        self._face_scan_btn = customtkinter.CTkButton(
+            top, text="Scan Wajah", command=self._on_scan_face,
+            font=(FONT.P, 12, "bold"),
             fg_color=CLR.ACCENT, hover_color=CLR.ACCENT2,
             text_color=CLR.TEXT, corner_radius=RADIUS.DEFAULT,
-            height=40, width=64,
+            height=40, width=116,
         )
-        self._cek_btn.grid(row=0, column=2)
+        self._face_scan_btn.grid(row=0, column=2, sticky="n")
 
-        self._qr_indicator = customtkinter.CTkLabel(
-            top, text="", font=(FONT.P, 10, "bold"),
-            text_color=CLR.MUTED, width=56,
-        )
-        self._qr_indicator.grid(row=0, column=3, padx=(8, 0))
-
+        # Row 1: Status line
         self._uid_status = customtkinter.CTkLabel(
-            card, text="", font=(FONT.P, 11), text_color=CLR.MUTED,
+            card, text="Cari nama peserta untuk enrollment atau klik Scan Wajah (F455)",
+            font=(FONT.P, 11), text_color=CLR.MUTED,
         )
-        self._uid_status.grid(row=1, column=0, padx=16, pady=(4, 0), sticky="w")
+        self._uid_status.grid(row=1, column=0, padx=16, pady=(6, 8), sticky="w")
 
-        self._info_box = customtkinter.CTkFrame(card, fg_color="transparent")
-        self._info_box.grid(row=2, column=0, sticky="ew", padx=14, pady=(4, 10))
+        # Row 2: Selected participant confirmation + Face ID F455 enrollment panel
+        self._info_box = customtkinter.CTkFrame(card, fg_color=CLR.BG, corner_radius=RADIUS.SMALL)
+        self._info_box.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 12))
         self._info_box.grid_columnconfigure(0, weight=1)
         self._info_box.grid_remove()
 
         self._participant_info = customtkinter.CTkLabel(
             self._info_box, text="Belum ada peserta",
-            font=(FONT.P, 13), text_color=CLR.MUTED,
+            font=(FONT.P, 13, "bold"), text_color=CLR.TEXT, anchor="w",
         )
-        self._participant_info.grid(row=0, column=0, sticky="w")
+        self._participant_info.grid(row=0, column=0, padx=10, pady=(8, 4), sticky="w")
 
         self._reset_btn = customtkinter.CTkButton(
             self._info_box, text="Ganti",
             command=self._reset_scan,
             font=(FONT.P, 11), fg_color="transparent",
             hover_color=CLR.SUBTLE_BORDER, text_color=CLR.MUTED,
-            height=24, width=56, corner_radius=RADIUS.SMALL,
+            height=26, width=56, corner_radius=RADIUS.SMALL,
         )
-        self._reset_btn.grid(row=0, column=1, sticky="e")
+        self._reset_btn.grid(row=0, column=1, padx=(0, 8), pady=(8, 4), sticky="e")
+
+        enroll_row = customtkinter.CTkFrame(self._info_box, fg_color="transparent")
+        enroll_row.grid(row=1, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 8))
+        enroll_row.grid_columnconfigure(0, weight=1)
+
+        self._face_consent_var = customtkinter.BooleanVar(value=False)
+        self._face_consent_chk = customtkinter.CTkCheckBox(
+            enroll_row,
+            text="Peserta setuju pendaftaran wajah lokal (F455)",
+            variable=self._face_consent_var,
+            command=self._update_face_enroll_controls,
+            font=(FONT.P, 11),
+            fg_color=CLR.ACCENT, hover_color=CLR.ACCENT2,
+        )
+        self._face_consent_chk.grid(row=0, column=0, sticky="w")
+
+        btn_group = customtkinter.CTkFrame(enroll_row, fg_color="transparent")
+        btn_group.grid(row=0, column=1, sticky="e")
+
+        self._face_enroll_btn = customtkinter.CTkButton(
+            btn_group, text="Daftarkan Wajah",
+            command=self._on_enroll_face,
+            font=(FONT.P, 11, "bold"),
+            fg_color=CLR.SUCCESS, hover_color=CLR.SUCCESS_HOVER,
+            text_color=CLR.TEXT, corner_radius=RADIUS.SMALL,
+            height=30, width=124, state="disabled",
+        )
+        self._face_enroll_btn.pack(side="left", padx=(0, 6))
+
+        self._face_unlink_btn = customtkinter.CTkButton(
+            btn_group, text="Hapus Wajah",
+            command=self._on_unlink_face,
+            font=(FONT.P, 11),
+            fg_color="transparent", hover_color=CLR.DANGER,
+            text_color=CLR.MUTED, corner_radius=RADIUS.SMALL,
+            height=30, width=94, state="disabled",
+        )
+        self._face_unlink_btn.pack(side="left")
+
+        self._face_hw_status = customtkinter.CTkLabel(
+            enroll_row, text=self._face_id.status_label(),
+            font=(FONT.P, 10), text_color=CLR.MUTED,
+        )
+        self._face_hw_status.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
     def _build_camera_section(self, parent, px):
         cam_card = customtkinter.CTkFrame(
@@ -381,7 +425,9 @@ class InputScreen(customtkinter.CTk):
 
         self._mode_frame = customtkinter.CTkFrame(parent, fg_color="transparent")
         self._mode_frame.grid(row=2, column=0, sticky="ew", padx=px, pady=(0, 14))
-        self._mode_frame.grid_columnconfigure((0, 1), weight=1)
+        self._mode_frame.grid_columnconfigure(0, weight=1)
+        self._mode_frame.grid_columnconfigure(1, weight=0)
+        self._mode_frame.grid_columnconfigure(2, weight=1)
         self._mode_frame.grid_remove()
 
         self._competition_identity = customtkinter.CTkLabel(
@@ -393,17 +439,21 @@ class InputScreen(customtkinter.CTk):
             anchor="w",
         )
         self._competition_identity.grid(
-            row=0, column=0, columnspan=2, sticky="ew", pady=(0, 10),
+            row=0, column=0, columnspan=3, sticky="ew", pady=(0, 10),
         )
 
         self._duel_btn = customtkinter.CTkButton(
-            self._mode_frame, text="Duel 1v1",
+            self._mode_frame, text="Kompetisi 1v1",
             command=self._start_duel,
             font=(FONT.P, 14, "bold"),
             fg_color=CLR.ACCENT, hover_color=CLR.ACCENT2,
-            text_color=CLR.TEXT, corner_radius=RADIUS.DEFAULT, height=56,
+            text_color=CLR.TEXT, corner_radius=RADIUS.DEFAULT,
+            height=56,
         )
-        self._duel_btn.grid(row=1, column=0, padx=(0, 6), sticky="ew")
+
+        self._duel_btn.grid(
+            row=1, column=0, columnspan=3, sticky="ew",
+        )
 
         # self._tournament_btn = customtkinter.CTkButton(
         #     self._mode_frame, text="Turnamen",
@@ -413,20 +463,6 @@ class InputScreen(customtkinter.CTk):
         #     text_color=CLR.TEXT, corner_radius=RADIUS.DEFAULT, height=56,
         # )
         # self._tournament_btn.grid(row=0, column=1, padx=(6, 0), sticky="ew")
-
-    # ── QR init ───────────────────────────────────────────────────────────────
-
-    def _init_qr(self):
-        try:
-            if hasattr(cv2, "QRCodeDetector"):
-                self._qr_detector = cv2.QRCodeDetector()
-                self._qr_available = True
-                self._qr_indicator.configure(text="● QR", text_color=CLR.SUCCESS)
-            else:
-                self._qr_indicator.configure(text="✗ QR", text_color=CLR.DANGER)
-        except Exception as e:
-            print(f">>> [QR] Init failed: {e}")
-            self._qr_indicator.configure(text="✗ QR", text_color=CLR.DANGER)
 
     # ── Camera preview ────────────────────────────────────────────────────────
 
@@ -487,20 +523,6 @@ class InputScreen(customtkinter.CTk):
 
                 cw = max(self._preview_lbl.winfo_width(),  400)
                 ch = max(self._preview_lbl.winfo_height(), 300)
-
-                # QR detection (every 5 frames, BGR so we read before cvtColor)
-                qframe += 1
-                if (self._qr_available and qframe % 5 == 0
-                        and time.time() - self._qr_last_ts > self._qr_cooldown):
-                    try:
-                        data, _, _ = self._qr_detector.detectAndDecode(frame)
-                        if data and data.strip():
-                            self._qr_last_ts = time.time()
-                            self._post_preview_callback(
-                                lambda u=data.strip(): self._on_qr_detected(u)
-                            )
-                    except Exception:
-                        pass
 
                 frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                 frame = apply_transforms(
@@ -703,56 +725,68 @@ class InputScreen(customtkinter.CTk):
             except queue.Empty:
                 break
 
-    # ── QR ────────────────────────────────────────────────────────────────────
+    # ── Name Search + Autocomplete ────────────────────────────────────────────
 
-    def _on_qr_detected(self, uid: str):
-        if self._uid_entry.get() == uid:
+    def _on_name_search(self, query: str):
+        self._search_seq += 1
+        seq = self._search_seq
+        self._uid_status.configure(text=f"Mencari '{query}' di server...", text_color=CLR.MUTED)
+        search_participants(
+            query,
+            limit=10,
+            callback=lambda ok, rows: self.after(
+                0, lambda: self._on_search_results(seq, ok, rows, query)
+            ),
+        )
+
+    def _on_search_results(self, seq: int, ok: bool, rows: list[dict], query: str):
+        if seq != self._search_seq:
             return
-        print(f">>> [QR] Detected: {uid}")
-        self._uid_entry.set(uid)
-        self._qr_indicator.configure(text="✓ QR", text_color=CLR.SUCCESS)
-        self._cek_uid()
-
-    # ── UID verification ──────────────────────────────────────────────────────
-
-    def _cek_uid(self):
-        if self._cek_in_progress:
-            return
-        uid = self._uid_entry.get()
-        if not uid:
-            self._uid_status.configure(text="Masukkan UID dulu", text_color=CLR.DANGER)
-            return
-        self._cek_in_progress = True
-        self._cek_btn.configure(state="disabled", text="...")
-        self._uid_status.configure(text="Mengecek ke server...", text_color=CLR.MUTED)
-
-        verify_participant(uid, callback=lambda ok, data: self.after(
-            0, lambda: self._on_uid_result(ok, data, uid)
-        ))
-
-    def _on_uid_result(self, exists: bool, data: dict, uid: str):
-        self._cek_in_progress = False
-        self._cek_btn.configure(state="normal", text="Cek")
-        if not exists:
-            import tkinter.messagebox as mb
+        if not ok:
+            self._search_bar.hide_results()
             self._uid_status.configure(
-                text=f"UID '{uid}' tidak ditemukan", text_color=CLR.DANGER,
+                text="Gagal mencari ke server. Periksa koneksi jaringan.",
+                text_color=CLR.DANGER,
             )
-            mb.showerror("UID Tidak Ditemukan", f"UID '{uid}' tidak ada di server.")
             return
+        self._search_bar.set_results(rows, query=query)
+        if rows:
+            self._uid_status.configure(
+                text=f"Ditemukan {len(rows)} peserta — klik untuk memilih",
+                text_color=CLR.MUTED,
+            )
+        else:
+            self._uid_status.configure(
+                text=f"Tidak ada peserta cocok untuk '{query}'",
+                text_color=CLR.MUTED,
+            )
 
-        participant = data.get("data", {}) if isinstance(data, dict) else {}
+    def _on_participant_selected(self, participant: dict):
+        uid = str(participant.get("uid", "")).strip()
+        if not uid:
+            self._uid_status.configure(text="Data peserta tidak memiliki UID valid.", text_color=CLR.DANGER)
+            return
+        self._apply_verified_participant(uid, participant, source="search")
+
+    def _apply_verified_participant(self, uid: str, participant: dict, source: str = "uid"):
         STATE.current_participant_uid = uid
-        STATE.nick_name               = participant.get("name", "")
-        STATE.gender_code             = participant.get("gender", "")
-        STATE.age_range_code          = int(participant.get("age", 0) or 0)
+        STATE.nick_name = str(participant.get("name", "")).strip()
+        STATE.gender_code = str(participant.get("gender", "")).strip()
+        STATE.age_range_code = int(participant.get("age", 0) or 0)
 
+        cls = participant.get("class_name") or participant.get("grade") or "-"
         self._participant_info.configure(
-            text=f"{STATE.nick_name}  |  {participant.get('age','?')} th  |  {participant.get('gender','?')}",
+            text=(
+                f"{STATE.nick_name}  |  Kelas {cls}  |  "
+                f"{STATE.age_range_code or '?'} th  |  {STATE.gender_code or '?'}  |  UID: {uid}"
+            ),
             text_color=CLR.TEXT,
         )
+        self._face_consent_var.set(False)
         self._info_box.grid()
-        print(f">>> UID verified: {uid} → {STATE.nick_name}")
+        self._update_face_enroll_controls()
+        self._refresh_competition_identity()
+        print(f">>> Participant selected ({source}): {uid} -> {STATE.nick_name}")
 
         if STATE.current_mode == "competition":
             self._uid_status.configure(text="Mengecek jadwal turnamen...", text_color=CLR.MUTED)
@@ -760,7 +794,110 @@ class InputScreen(customtkinter.CTk):
                 0, lambda: self._on_tournament_result(ok, d)
             ))
         else:
-            self._uid_status.configure(text="Siap mulai", text_color=CLR.SUCCESS)
+            self._uid_status.configure(text="Peserta siap untuk Latihan", text_color=CLR.SUCCESS)
+
+    def _update_face_enroll_controls(self):
+        uid = STATE.current_participant_uid
+        mapping = self._face_store.get_by_uid(uid) if uid else None
+        consent_ok = bool(self._face_consent_var.get())
+        can_enroll = bool(uid and consent_ok and not self._face_op_in_progress)
+        self._face_enroll_btn.configure(state="normal" if can_enroll else "disabled")
+        self._face_unlink_btn.configure(
+            state="normal" if (mapping is not None and not self._face_op_in_progress) else "disabled"
+        )
+        hw_label = self._face_id.status_label()
+        if mapping:
+            self._face_hw_status.configure(
+                text=f"{hw_label}  •  Wajah sudah terdaftar lokal",
+                text_color=CLR.SUCCESS,
+            )
+        else:
+            self._face_hw_status.configure(
+                text=f"{hw_label}  •  Belum ada wajah terdaftar",
+                text_color=CLR.MUTED,
+            )
+
+    # ── Face ID F455 (Enroll / Scan / Unlink) ─────────────────────────────────
+
+    def _on_scan_face(self):
+        if self._face_op_in_progress:
+            return
+        self._face_op_in_progress = True
+        self._face_scan_btn.configure(state="disabled", text="Scanning...")
+        self._uid_status.configure(text="Memindai wajah via RealSense F455...", text_color=CLR.MUTED)
+
+        def _do():
+            res = self._face_id.authenticate()
+            self.after(0, lambda: self._on_face_auth_result(res))
+
+        threading.Thread(target=_do, daemon=True).start()
+
+    def _on_face_auth_result(self, res):
+        self._face_op_in_progress = False
+        self._face_scan_btn.configure(state="normal", text="Scan Wajah")
+        if res.status != "matched" or not res.uid:
+            self._uid_status.configure(
+                text=res.message or "Wajah tidak dikenali. Gunakan pencarian nama untuk enrollment.",
+                text_color=CLR.DANGER if res.status in ("error", "unavailable") else CLR.MUTED,
+            )
+            return
+
+        self._uid_status.configure(
+            text=f"Wajah cocok (UID {res.uid}), memverifikasi ke server...",
+            text_color=CLR.MUTED,
+        )
+        verify_participant(res.uid, callback=lambda ok, data: self.after(
+            0, lambda: self._on_uid_result(ok, data, res.uid)
+        ))
+
+    def _on_enroll_face(self):
+        if self._face_op_in_progress:
+            return
+        uid = STATE.current_participant_uid
+        name = STATE.nick_name
+        consent = bool(self._face_consent_var.get())
+        if not uid or not consent:
+            return
+
+        self._face_op_in_progress = True
+        self._update_face_enroll_controls()
+        self._uid_status.configure(text="Mendaftarkan wajah ke RealSense F455...", text_color=CLR.MUTED)
+
+        def _do():
+            res = self._face_id.enroll(uid=uid, name=name, consent_given=consent)
+            self.after(0, lambda: self._on_face_enroll_result(res))
+
+        threading.Thread(target=_do, daemon=True).start()
+
+    def _on_face_enroll_result(self, res):
+        self._face_op_in_progress = False
+        self._update_face_enroll_controls()
+        if res.ok:
+            self._uid_status.configure(text=res.message, text_color=CLR.SUCCESS)
+        else:
+            self._uid_status.configure(text=res.message, text_color=CLR.DANGER)
+
+    def _on_unlink_face(self):
+        uid = STATE.current_participant_uid
+        if not uid:
+            return
+        if self._face_id.unlink(uid):
+            self._uid_status.configure(text="Data wajah lokal dihapus.", text_color=CLR.MUTED)
+        self._update_face_enroll_controls()
+
+    # ── Backend UID verification (after F455 authentication) ──────────────────
+
+    def _on_uid_result(self, exists: bool, data: dict, uid: str):
+        if not exists:
+            import tkinter.messagebox as mb
+            self._uid_status.configure(
+                text=f"UID '{uid}' tidak ditemukan di server", text_color=CLR.DANGER,
+            )
+            mb.showerror("UID Tidak Ditemukan", f"UID '{uid}' tidak ada di server.")
+            return
+
+        participant = data.get("data", {}) if isinstance(data, dict) else {}
+        self._apply_verified_participant(uid, participant, source="face_id")
 
     def _on_tournament_result(self, has_match: bool, match_data: dict):
         if has_match:
@@ -786,30 +923,21 @@ class InputScreen(customtkinter.CTk):
             self._start_btn.grid_remove()
             self._mode_frame.grid()
             self._duel_btn.configure(state="normal")
-            if has_match:
-                self._tournament_btn.configure(
-                    state="normal", fg_color=CLR.SUCCESS, hover_color=CLR.SUCCESS_HOVER,
-                )
-            else:
-                self._tournament_btn.configure(
-                    state="disabled", fg_color=CLR.SUBTLE_BORDER,
-                    hover_color=CLR.SUBTLE_BORDER,
-                )
 
     def _reset_scan(self):
-        STATE.current_participant_uid = ""
+        STATE.reset_participant()
         STATE.tournament_mode = False
-        self._uid_entry.set("")
+        self._search_bar.clear()
+        self._face_consent_var.set(False)
         self._participant_info.configure(text="Belum ada peserta", text_color=CLR.MUTED)
-        self._uid_status.configure(text="", text_color=CLR.MUTED)
-        self._cek_btn.configure(state="normal", text="CEK")
+        self._uid_status.configure(
+            text="Mode Latihan — cari peserta atau scan wajah F455"
+            if STATE.current_mode == "training"
+            else "Cari nama peserta atau scan wajah F455 untuk Kompetisi",
+            text_color=CLR.MUTED,
+        )
         self._info_box.grid_remove()
-        self._qr_last_ts = 0.0
-
-        if STATE.current_mode == "training":
-            self._uid_status.configure(
-                text="Mode Latihan — UID opsional", text_color=CLR.MUTED,
-            )
+        self._refresh_competition_identity()
 
     # ── Mode toggle ───────────────────────────────────────────────────────────
 
@@ -817,8 +945,24 @@ class InputScreen(customtkinter.CTk):
         if STATE.current_mode == mode:
             return
         STATE.current_mode = mode
-        self._reset_scan()
         self._update_mode_buttons()
+        if STATE.current_participant_uid:
+            if mode == "competition":
+                self._uid_status.configure(text="Mengecek jadwal turnamen...", text_color=CLR.MUTED)
+                check_active_match(
+                    STATE.current_participant_uid,
+                    callback=lambda ok, d: self.after(0, lambda: self._on_tournament_result(ok, d)),
+                )
+            else:
+                STATE.tournament_mode = False
+                self._uid_status.configure(text="Peserta siap untuk Latihan", text_color=CLR.SUCCESS)
+        else:
+            self._uid_status.configure(
+                text="Mode Latihan — cari peserta atau langsung mulai"
+                if mode == "training"
+                else "Cari nama peserta atau scan wajah F455 untuk Kompetisi",
+                text_color=CLR.MUTED,
+            )
 
     def _update_mode_buttons(self):
         is_training = STATE.current_mode == "training"
@@ -843,26 +987,20 @@ class InputScreen(customtkinter.CTk):
                 fg_color=CLR.ACCENT,
                 hover_color=CLR.ACCENT2,
             )
-            self._tournament_btn.configure(
-                state="disabled",
-                fg_color=CLR.SUBTLE_BORDER,
-                hover_color=CLR.SUBTLE_BORDER,
-            )
 
     def _refresh_competition_identity(self):
-        """Show which manually entered participant will enter this duel."""
+        """Show which server-verified participant will enter this duel."""
+        uid = STATE.current_participant_uid.strip()
         name = STATE.nick_name.strip()
         age = STATE.age_range_code
         gender = STATE.gender_code.strip()
-        if name and age and gender:
+        if uid and not uid.startswith("LOCAL-") and name:
             self._competition_identity.configure(
-                text=f"Peserta kompetisi: {name}  |  {age} tahun  |  {gender}\n"
-                     "ID pemain untuk room dibuat otomatis dari sesi ini."
+                text=f"Peserta kompetisi: {name}  |  {age or '?'} th  |  {gender or '?'}  |  UID: {uid}"
             )
         else:
             self._competition_identity.configure(
-                text="Data peserta belum lengkap. Kembali dan isi nama, usia, "
-                     "serta jenis kelamin terlebih dahulu."
+                text="Pilih peserta terdaftar lewat pencarian nama atau scan wajah F455 sebelum masuk kompetisi."
             )
 
     # ── Action callbacks ──────────────────────────────────────────────────────
@@ -874,20 +1012,15 @@ class InputScreen(customtkinter.CTk):
         self.destroy()
 
     def _start_duel(self):
-        import uuid
-        if (not STATE.nick_name.strip() or not STATE.age_range_code
-                or not STATE.gender_code.strip()):
+        uid = STATE.current_participant_uid.strip()
+        if not uid or uid.startswith("LOCAL-") or not STATE.nick_name.strip():
             import tkinter.messagebox as messagebox
             messagebox.showerror(
-                "Data peserta belum lengkap",
-                "Isi nama, usia, dan jenis kelamin sebelum masuk ke kompetisi.",
+                "Peserta belum terverifikasi",
+                "Pilih peserta terdaftar melalui pencarian nama atau scan wajah F455 sebelum masuk kompetisi.",
                 parent=self,
             )
             return
-        if not STATE.current_participant_uid:
-            # A temporary participant ID links this player's identity to their
-            # room slot (P1/P2) and submitted result for this competition run.
-            STATE.current_participant_uid = f"LOCAL-{uuid.uuid4().hex[:12].upper()}"
         STATE.tournament_mode = False
         self.destroy()
 
@@ -911,6 +1044,7 @@ class InputScreen(customtkinter.CTk):
     def _on_close(self):
         self._preview_running = False
         self._stop_block_test_worker()
+        self._face_id.cleanup()
         self.user_cancelled   = True
         self.destroy()
         sys.exit(0)
@@ -918,6 +1052,7 @@ class InputScreen(customtkinter.CTk):
     def destroy(self):
         self._preview_running = False
         self._stop_block_test_worker()
+        self._face_id.cleanup()
         super().destroy()
 
     def report_callback_exception(self, exc, val, tb):

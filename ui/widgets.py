@@ -10,45 +10,150 @@ from core.random_pattern import Pattern, render_pattern
 from ui.theme import CLR, FONT, RADIUS
 
 
-# ── UID text entry ────────────────────────────────────────────────────────────
+# ── Participant name search bar + autocomplete dropdown ───────────────────────
 
-class UIDEntryFrame(customtkinter.CTkFrame):
+class ParticipantSearchBarFrame(customtkinter.CTkFrame):
     """
-    Single-line entry untuk UID peserta dengan placeholder dan Return binding.
-    Dulunya MyTextboxFrame di main.py.
+    Debounced name search bar with explicit-click autocomplete list.
+    Never auto-selects the first match.
     """
 
-    def __init__(self, master, **kwargs):
+    def __init__(self, master, on_search, on_select, debounce_ms: int = 300, **kwargs):
         super().__init__(master, fg_color="transparent", **kwargs)
+        self._on_search = on_search
+        self._on_select = on_select
+        self._debounce_ms = debounce_ms
+        self._debounce_job = None
+
         self.grid_columnconfigure(0, weight=1)
 
+        row = customtkinter.CTkFrame(self, fg_color="transparent")
+        row.grid(row=0, column=0, sticky="ew")
+        row.grid_columnconfigure(0, weight=1)
+
         self._entry = customtkinter.CTkEntry(
-            self,
-            width=200,
-            height=42,
+            row,
+            height=40,
             corner_radius=RADIUS.DEFAULT,
-            font=(FONT.P, 16),
-            justify="center",
-            placeholder_text="Ketik atau scan UID...",
+            font=(FONT.P, 14),
+            placeholder_text="Cari nama peserta terdaftar...",
             border_width=1,
             border_color=CLR.BORDER,
             fg_color=CLR.CARD,
             text_color=CLR.TEXT,
         )
         self._entry.grid(row=0, column=0, sticky="ew")
+        self._entry.bind("<KeyRelease>", self._on_key_release)
+        self._entry.bind("<Return>", lambda _e: self._trigger_search_now())
+
+        self._clear_btn = customtkinter.CTkButton(
+            row,
+            text="✕",
+            command=self.clear,
+            font=(FONT.P, 12, "bold"),
+            fg_color="transparent",
+            hover_color=CLR.SUBTLE_BORDER,
+            text_color=CLR.MUTED,
+            width=32,
+            height=36,
+            corner_radius=RADIUS.SMALL,
+        )
+        self._clear_btn.grid(row=0, column=1, padx=(4, 0))
+
+        self._results_frame = customtkinter.CTkScrollableFrame(
+            self,
+            fg_color=CLR.BG,
+            border_width=1,
+            border_color=CLR.SUBTLE_BORDER,
+            corner_radius=RADIUS.DEFAULT,
+            height=130,
+        )
+        self._results_frame.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        self._results_frame.grid_columnconfigure(0, weight=1)
+        self._results_frame.grid_remove()
+
+    def _on_key_release(self, event=None):
+        if event and event.keysym in ("Return", "Escape", "Tab", "Shift_L", "Shift_R"):
+            return
+        if self._debounce_job is not None:
+            try:
+                self.after_cancel(self._debounce_job)
+            except Exception:
+                pass
+        self._debounce_job = self.after(self._debounce_ms, self._trigger_search_now)
+
+    def _trigger_search_now(self):
+        self._debounce_job = None
+        query = self.get()
+        if not query:
+            self.hide_results()
+            return
+        if self._on_search:
+            self._on_search(query)
 
     def get(self) -> str:
         return self._entry.get().strip()
 
-    def set(self, text: str):
+    def clear(self):
+        if self._debounce_job is not None:
+            try:
+                self.after_cancel(self._debounce_job)
+            except Exception:
+                pass
+            self._debounce_job = None
         self._entry.delete(0, "end")
-        self._entry.insert(0, text)
+        self.hide_results()
 
-    def bind_return(self, callback):
-        self._entry.bind("<Return>", lambda _e: callback())
+    def hide_results(self):
+        for child in self._results_frame.winfo_children():
+            child.destroy()
+        self._results_frame.grid_remove()
 
-    def focus(self):
-        self._entry.focus_set()
+    def set_results(self, items: list[dict], query: str = ""):
+        for child in self._results_frame.winfo_children():
+            child.destroy()
+
+        if not query.strip():
+            self._results_frame.grid_remove()
+            return
+
+        if not items:
+            customtkinter.CTkLabel(
+                self._results_frame,
+                text="Tidak ada peserta yang cocok",
+                font=(FONT.P, 12),
+                text_color=CLR.MUTED,
+            ).grid(row=0, column=0, padx=10, pady=8, sticky="w")
+            self._results_frame.grid()
+            return
+
+        for idx, item in enumerate(items):
+            name = item.get("name", "-")
+            cls = item.get("class_name") or item.get("grade") or "-"
+            age = item.get("age", "?")
+            gender = item.get("gender", "?")
+            uid = item.get("uid", "")
+            label = f"{name}   |   Kelas {cls}   |   {age} th   |   {gender}   |   {uid}"
+            btn = customtkinter.CTkButton(
+                self._results_frame,
+                text=label,
+                anchor="w",
+                command=lambda p=item: self._select_item(p),
+                font=(FONT.P, 12),
+                fg_color=CLR.CARD,
+                hover_color=CLR.SUBTLE_BORDER,
+                text_color=CLR.TEXT,
+                corner_radius=RADIUS.SMALL,
+                height=34,
+            )
+            btn.grid(row=idx, column=0, sticky="ew", padx=4, pady=2)
+
+        self._results_frame.grid()
+
+    def _select_item(self, item: dict):
+        self.hide_results()
+        if self._on_select:
+            self._on_select(item)
 
 
 # ── Participant entry fields ─────────────────────────────────────────────────
@@ -288,6 +393,9 @@ class PatternResultRow(customtkinter.CTkFrame):
         elif status == "skipped":
             detail = "Dilewati - waktu tidak tercatat"
             detail_color = CLR.MUTED
+        elif status == "lost":
+            detail = "Poin direbut lawan - waktu tidak dicatat"
+            detail_color = CLR.DANGER
         elif status == "in_progress":
             detail = "Sedang dikerjakan"
             detail_color = CLR.WARNING

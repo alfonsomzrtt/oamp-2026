@@ -225,6 +225,10 @@ RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 APPDATA_DIR  = Path(os.environ.get("APPDATA", Path.home())) / "OAMP"
 APPDATA_DIR.mkdir(parents=True, exist_ok=True)
 CONSENT_FILE = APPDATA_DIR / "consent_accepted.json"
+FACE_ID_STORE_PATH = Path(os.getenv("FACE_ID_STORE_PATH", str(APPDATA_DIR / "face_id_map.json")))
+
+RSID_PORT     = os.getenv("RSID_PORT", "").strip().strip('"\'')
+RSID_CLI_PATH = os.getenv("RSID_CLI_PATH", "").strip().strip('"\'')
 
 ERROR_LOG_PATH = BASE_DIR / "runtime_errors.log"
 

@@ -1,0 +1,178 @@
+{
+  "uid": "",
+  "mode": "training",
+  "nick_name": "",
+  "gender": "",
+  "age": 0,
+  "task01": 6.1,
+  "task02": 16.7,
+  "task03": 11.88,
+  "task04": 13.76,
+  "task05": 19.39,
+  "task06": 9.53,
+  "task07": 11.38,
+  "task08": 16.67,
+  "task_avg": 13.17625,
+  "session_insights": {
+    "total_time": 105.41,
+    "average_time": 13.17625,
+    "completed_levels": 8,
+    "fastest_level": 1,
+    "fastest_time": 6.1,
+    "slowest_level": 5,
+    "slowest_time": 19.39
+  },
+  "cognitive_age": 36,
+  "visuo_spatial": 64,
+  "cog_age_list": [
+    20,
+    46,
+    34,
+    39,
+    53,
+    22,
+    31,
+    46
+  ],
+  "variant_list": [
+    "P1-R-R-R-W",
+    "P2-TR-W-R-R",
+    "P3-BR-W-R-W",
+    "P4-TR-R-W-R",
+    "P5-R-BL-R-BR",
+    "P6-TL-TL-R-BR",
+    "P7-BR-BL-BL-BR",
+    "P8-TL-TL-TR-BL"
+  ],
+  "client_ts": 1797393798,
+  "question_results": [
+    {
+      "level": 1,
+      "pattern_id": "P1-R-R-R-W",
+      "cells": [
+        [
+          "red",
+          "red"
+        ],
+        [
+          "red",
+          "white"
+        ]
+      ],
+      "status": "completed",
+      "time_seconds": 6.1
+    },
+    {
+      "level": 2,
+      "pattern_id": "P2-TR-W-R-R",
+      "cells": [
+        [
+          "red_top_right",
+          "white"
+        ],
+        [
+          "red",
+          "red"
+        ]
+      ],
+      "status": "completed",
+      "time_seconds": 16.7
+    },
+    {
+      "level": 3,
+      "pattern_id": "P3-BR-W-R-W",
+      "cells": [
+        [
+          "red_bottom_right",
+          "white"
+        ],
+        [
+          "red",
+          "white"
+        ]
+      ],
+      "status": "completed",
+      "time_seconds": 11.88
+    },
+    {
+      "level": 4,
+      "pattern_id": "P4-TR-R-W-R",
+      "cells": [
+        [
+          "red_top_right",
+          "red"
+        ],
+        [
+          "white",
+          "red"
+        ]
+      ],
+      "status": "completed",
+      "time_seconds": 13.76
+    },
+    {
+      "level": 5,
+      "pattern_id": "P5-R-BL-R-BR",
+      "cells": [
+        [
+          "red",
+          "red_bottom_left"
+        ],
+        [
+          "red",
+          "red_bottom_right"
+        ]
+      ],
+      "status": "completed",
+      "time_seconds": 19.39
+    },
+    {
+      "level": 6,
+      "pattern_id": "P6-TL-TL-R-BR",
+      "cells": [
+        [
+          "red_top_left",
+          "red_top_left"
+        ],
+        [
+          "red",
+          "red_bottom_right"
+        ]
+      ],
+      "status": "completed",
+      "time_seconds": 9.53
+    },
+    {
+      "level": 7,
+      "pattern_id": "P7-BR-BL-BL-BR",
+      "cells": [
+        [
+          "red_bottom_right",
+          "red_bottom_left"
+        ],
+        [
+          "red_bottom_left",
+          "red_bottom_right"
+        ]
+      ],
+      "status": "completed",
+      "time_seconds": 11.38
+    },
+    {
+      "level": 8,
+      "pattern_id": "P8-TL-TL-TR-BL",
+      "cells": [
+        [
+          "red_top_left",
+          "red_top_left"
+        ],
+        [
+          "red_top_right",
+          "red_bottom_left"
+        ]
+      ],
+      "status": "completed",
+      "time_seconds": 16.67
+    }
+  ]
+}

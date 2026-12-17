@@ -8,7 +8,7 @@ from typing import Literal, TypedDict
 from core.random_pattern import Pattern
 
 
-QuestionStatus = Literal["not_started", "in_progress", "completed", "skipped"]
+QuestionStatus = Literal["not_started", "in_progress", "completed", "skipped", "lost"]
 
 
 class QuestionResultPayload(TypedDict):
@@ -34,6 +34,11 @@ class SessionQuestionRecord:
 
     def mark_skipped(self) -> None:
         self.status = "skipped"
+        self.time_seconds = None
+
+    def mark_lost(self) -> None:
+        """Record a competition round lost to the opponent, without a time."""
+        self.status = "lost"
         self.time_seconds = None
 
     def to_payload(self) -> QuestionResultPayload:

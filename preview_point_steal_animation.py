@@ -1,555 +1,285 @@
-"""Standalone CustomTkinter demo of a block-design point-steal animation."""
+"""Standalone demo of the arcade "Block Clash" point-steal animation.
+
+Run from oamp-gamev3_feature:
+    python preview_point_steal_animation.py
+
+Keyboard shortcuts in the demo:
+    1 / 2  -> Pemain 1 / Pemain 2 memenangkan rally saat ini
+    S      -> toggle slow motion (0.3x)
+    M      -> toggle SFX aktif / mute
+    R      -> reset skenario
+"""
 
 from __future__ import annotations
 
-import math
-import time
 import tkinter as tk
 
 import customtkinter
 
+from ui.arcade_fx import (
+    ArcadeAudioPlayer,
+    ArcadeClashFX,
+    ClashState,
+    FX_BG,
+    round_point_value,
+)
 from ui.theme import CLR, FONT, apply_ctk_theme
 
 
-BG = CLR.BG
-PANEL = CLR.CARD
-PANEL_DIM = CLR.SIDEBAR
-TEXT = CLR.TEXT
-MUTED = CLR.MUTED
-P1_COLOR = CLR.ACCENT2
-P2_COLOR = CLR.DANGER
-GOLD = CLR.GOLD
-TILE_COLORS = (CLR.GOLD, CLR.DANGER, CLR.SUCCESS, CLR.ACCENT2)
-INK = "#101722"
+TOTAL_ROUNDS = 8
+# Demo starts at 3-3 after 6 rallies so Pola 7 -> Pola 8 (5-3 win or 4-4 tie-break x2) is quick to test.
+START_SCORES = {1: 3, 2: 3}
+START_HISTORY = [1, 2, 1, 2, 1, 2]
+PERSPECTIVES = {"Netral": 0, "Layar P1": 1, "Layar P2": 2}
 
 
 class PointStealDemo(customtkinter.CTk):
     def __init__(self) -> None:
         apply_ctk_theme()
         super().__init__()
-        self.title("OAMP | Point Steal Animation")
-        self.geometry("1040x720")
-        self.minsize(850, 620)
-        self.configure(fg_color=BG)
+        self.title("OAMP | Block Clash Arcade Animation")
+        self.geometry("1100x780")
+        self.minsize(860, 640)
+        self.configure(fg_color=CLR.BG)
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
 
-        self.scores = {1: 3, 2: 3}
-        self._animation: dict[str, float | int] | None = None
-        self._animation_job: str | None = None
-        self._awarded = False
+        self.scores = dict(START_SCORES)
+        self.history = list(START_HISTORY)
+        self.fx: ArcadeClashFX | None = None
+        self._final_fx: ArcadeClashFX | None = None
+        self.audio = ArcadeAudioPlayer()
 
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
 
         header = customtkinter.CTkFrame(self, fg_color="transparent")
-        header.grid(row=0, column=0, sticky="ew", padx=28, pady=(22, 8))
+        header.grid(row=0, column=0, sticky="ew", padx=28, pady=(18, 6))
         customtkinter.CTkLabel(
-            header,
-            text="BLOCK CLASH",
-            font=(FONT.P, 27, "bold"),
-            text_color=TEXT,
+            header, text="BLOCK CLASH", font=(FONT.P, 27, "bold"),
+            text_color=CLR.TEXT,
         ).pack(anchor="w")
         customtkinter.CTkLabel(
             header,
-            text="Satu pola. Dua pemain. Satu poin direbut.",
-            font=(FONT.P, 14),
-            text_color=MUTED,
+            text="Satu pola. Dua pemain. Siapa cepat, dia merebut poin.",
+            font=(FONT.P, 14), text_color=CLR.MUTED,
         ).pack(anchor="w", pady=(1, 0))
 
         self.canvas = tk.Canvas(
-            self,
-            bg=BG,
-            highlightthickness=0,
-            bd=0,
-            height=440,
+            self, bg=FX_BG, highlightthickness=0, bd=0, height=460,
         )
         self.canvas.grid(row=1, column=0, sticky="nsew", padx=16, pady=8)
         self.canvas.bind("<Configure>", self._on_canvas_resize)
 
         controls = customtkinter.CTkFrame(self, fg_color="transparent")
-        controls.grid(row=2, column=0, sticky="ew", padx=28, pady=(5, 6))
-        for column in range(3):
+        controls.grid(row=2, column=0, sticky="ew", padx=28, pady=(4, 4))
+        for column in range(5):
             controls.grid_columnconfigure(column, weight=1)
-
-        button_style = {
-            "height": 46,
-            "font": (FONT.P, 14, "bold"),
-            "corner_radius": 12,
-        }
-        self.p1_button = customtkinter.CTkButton(
-            controls,
-            text="P1 MEREBUT POIN",
-            fg_color=CLR.ACCENT,
-            hover_color=CLR.ACCENT2,
-            command=lambda: self.start_animation(1),
-            **button_style,
-        )
-        self.p1_button.grid(row=0, column=0, sticky="ew", padx=(0, 8))
-
-        self.p2_button = customtkinter.CTkButton(
-            controls,
-            text="P2 MEREBUT POIN",
-            fg_color=CLR.DANGER,
-            hover_color=CLR.DANGER_HOVER,
-            command=lambda: self.start_animation(2),
-            **button_style,
-        )
-        self.p2_button.grid(row=0, column=1, sticky="ew", padx=8)
-
+        style = {"height": 44, "font": (FONT.P, 14, "bold"), "corner_radius": 12}
+        self._point_buttons: list[tuple[customtkinter.CTkButton, int]] = []
+        for column, (player, points, color, hover) in enumerate((
+            (1, 1, CLR.ACCENT, CLR.ACCENT2),
+            (1, 2, CLR.ACCENT, CLR.ACCENT2),
+            (2, 1, CLR.DANGER, CLR.DANGER_HOVER),
+            (2, 2, CLR.DANGER, CLR.DANGER_HOVER),
+        )):
+            label = (
+                f"P{player} +1 POIN" if points == 1
+                else f"P{player} +2 (FINAL x2)"
+            )
+            button = customtkinter.CTkButton(
+                controls, text=label, fg_color=color, hover_color=hover,
+                command=lambda p=player, v=points: self.start_animation(p, v),
+                **style,
+            )
+            button.grid(row=0, column=column, sticky="ew", padx=4)
+            self._point_buttons.append((button, points))
         self.reset_button = customtkinter.CTkButton(
-            controls,
-            text="RESET SKOR",
-            fg_color=CLR.CARD,
-            hover_color=CLR.SUBTLE_BG,
-            command=self.reset_scores,
-            **button_style,
+            controls, text="RESET (3-3, POLA 7)", fg_color=CLR.CARD,
+            hover_color=CLR.SUBTLE_BG, command=self.reset_scores, **style,
         )
-        self.reset_button.grid(row=0, column=2, sticky="ew", padx=(8, 0))
+        self.reset_button.grid(row=0, column=4, sticky="ew", padx=(4, 0))
+
+        options = customtkinter.CTkFrame(self, fg_color="transparent")
+        options.grid(row=3, column=0, sticky="ew", padx=28, pady=(4, 0))
+        customtkinter.CTkLabel(
+            options, text="Sudut pandang:", font=(FONT.P, 13), text_color=CLR.MUTED,
+        ).pack(side="left", padx=(4, 8))
+        self.perspective = customtkinter.CTkSegmentedButton(
+            options, values=list(PERSPECTIVES), command=self._on_option_change,
+        )
+        self.perspective.set("Netral")
+        self.perspective.pack(side="left")
+        self.slowmo = customtkinter.CTkCheckBox(
+            options, text="Slow motion 0.3x (S)", command=self._on_option_change,
+        )
+        self.slowmo.pack(side="left", padx=18)
+        self.sfx_enabled = customtkinter.CTkCheckBox(
+            options, text="SFX Aktif (M)", command=self._on_sfx_toggle,
+        )
+        self.sfx_enabled.select()
+        self.sfx_enabled.pack(side="left", padx=(0, 12))
 
         self.status = customtkinter.CTkLabel(
-            self,
-            text="Pilih pemenang untuk melihat animasi.",
-            font=(FONT.P, 13),
-            text_color=MUTED,
+            self, text="", font=(FONT.P, 13), text_color=CLR.MUTED,
         )
-        self.status.grid(row=3, column=0, sticky="ew", padx=20, pady=(3, 15))
+        self.status.grid(row=4, column=0, sticky="ew", padx=20, pady=(6, 12))
 
-        self._draw_scene()
+        self.bind("1", lambda _e: self._quick_win(1))
+        self.bind("2", lambda _e: self._quick_win(2))
+        self.bind("r", lambda _e: self.reset_scores())
+        self.bind("s", lambda _e: self.slowmo.toggle())
+        self.bind("m", lambda _e: self._toggle_sfx())
+
+        self._update_controls()
+        self._set_guide_status()
+        self.after_idle(self._draw_idle)
+
+    # ── state helpers ─────────────────────────────────────────────────────
+    @property
+    def round_num(self) -> int:
+        return len(self.history) + 1
+
+    def _local_player(self) -> int:
+        return PERSPECTIVES.get(self.perspective.get(), 0)
+
+    def _draw_idle(self) -> None:
+        if self.fx is not None:
+            return
+        if self._final_fx is not None:
+            self._final_fx.state.local_player = self._local_player()
+            self._final_fx.render(self._final_fx.duration)
+            return
+        state = ClashState(
+            winner=0,
+            scores_before=dict(self.scores),
+            local_player=self._local_player(),
+            round_num=self.round_num,
+            total_rounds=TOTAL_ROUNDS,
+            history=list(self.history),
+        )
+        ArcadeClashFX(self.canvas, state).render(0.0)
 
     def _on_canvas_resize(self, _event: tk.Event) -> None:
-        if self._animation is None:
-            self._draw_scene()
+        self._draw_idle()
 
-    def _draw_scene(self, progress: float = 0.0) -> None:
-        canvas = self.canvas
-        canvas.delete("all")
-        width = max(canvas.winfo_width(), 760)
-        height = max(canvas.winfo_height(), 390)
-        center_x = width / 2
-        center_y = height * 0.53
-        winner = int(self._animation["winner"]) if self._animation else 0
-        loser = 3 - winner if winner else 0
-        pulse = (math.sin(progress * math.pi * 8) + 1) / 2
-        impact_age = max(0.0, progress - 0.18)
-        impact = max(0.0, min(1.0, impact_age / 0.2))
-        board_angle = (
-            0.12 * math.sin(impact_age * 72) * math.exp(-impact_age * 11)
-            if impact_age
-            else 0.0
-        )
+    def _on_option_change(self, *_args) -> None:
+        self._draw_idle()
 
-        for x in range(24, width, 42):
-            for y in range(18, height, 42):
-                canvas.create_oval(
-                    x, y, x + 2, y + 2,
-                    fill=CLR.SUBTLE_BORDER,
-                    outline="",
-                )
+    def _on_sfx_toggle(self) -> None:
+        self.audio.set_muted(not bool(self.sfx_enabled.get()))
 
-        canvas.create_text(
-            center_x,
-            27,
-            text="SOAL YANG SAMA",
-            fill=MUTED,
-            font=(FONT.P, 10, "bold"),
-        )
+    def _toggle_sfx(self) -> None:
+        self.sfx_enabled.toggle()
+        self._on_sfx_toggle()
 
-        panel_width = width * 0.285
-        panel_top = height * 0.24
-        panel_bottom = height * 0.77
-        left_box = (width * 0.045, panel_top, width * 0.045 + panel_width, panel_bottom)
-        right_box = (width * 0.955 - panel_width, panel_top, width * 0.955, panel_bottom)
+    @property
+    def match_finished(self) -> bool:
+        if len(self.history) >= 9:
+            return True
+        if len(self.history) == 8:
+            return self.scores[1] != self.scores[2]
+        return False
 
-        self._draw_player_panel(
-            1, left_box, P1_COLOR, winner, loser, pulse, impact,
-        )
-        self._draw_player_panel(
-            2, right_box, P2_COLOR, winner, loser, pulse, impact,
-        )
-
-        board_size = min(150, height * 0.34)
-        board_x = center_x - board_size / 2
-        board_y = center_y - board_size / 2
-        canvas.create_rectangle(
-            board_x - 8,
-            board_y - 8,
-            board_x + board_size + 8,
-            board_y + board_size + 8,
-            fill=PANEL,
-            outline=GOLD if impact else CLR.BORDER,
-            width=2 + round(impact * 2),
-        )
-
-        labels = ("W", "R", "TL", "TR")
-        gap = 5
-        tile_size = (board_size - gap) / 2
-        for index, label in enumerate(labels):
-            row, col = divmod(index, 2)
-            x1 = board_x + col * (tile_size + gap)
-            y1 = board_y + row * (tile_size + gap)
-            x2, y2 = x1 + tile_size, y1 + tile_size
-            corners = (
-                (x1, y1), (x2, y1), (x2, y2), (x1, y2),
-            )
-            rotated = [
-                self._rotate_point(x, y, center_x, center_y, board_angle)
-                for x, y in corners
-            ]
-            color = TILE_COLORS[index]
-            canvas.create_polygon(
-                *[coordinate for point in rotated for coordinate in point],
-                fill=color,
-                outline=TEXT,
-                width=1,
-            )
-            text_x, text_y = self._rotate_point(
-                x1 + tile_size / 2,
-                y1 + tile_size / 2,
-                center_x,
-                center_y,
-                board_angle,
-            )
-            canvas.create_text(
-                text_x,
-                text_y,
-                text=label,
-                fill=INK,
-                font=(FONT.P, 16, "bold"),
-            )
-
-        self._draw_impact_burst(center_x, center_y, progress, winner)
-
-        if winner:
-            self._draw_point_trail(
-                winner, progress, center_x, center_y, board_size,
-                panel_top, left_box, right_box,
-            )
-
-        stamp = max(0.0, 1 - abs(progress - 0.72) / 0.16)
-        if winner and stamp > 0.05:
-            stamp_size = round(14 + 42 * stamp)
-            for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 2)):
-                canvas.create_text(
-                    center_x + dx,
-                    center_y + dy,
-                    text="POINT!",
-                    fill=BG,
-                    font=(FONT.P, stamp_size, "bold"),
-                )
-            canvas.create_text(
-                center_x,
-                center_y,
-                text="POINT!",
-                fill=GOLD,
-                font=(FONT.P, stamp_size, "bold"),
-            )
+    def _set_guide_status(self) -> None:
+        if self.match_finished:
+            text = "Pertandingan selesai. Tekan RESET untuk mengulang."
+        elif self.round_num == 9:
+            text = "Tie-Break (Pola 9, nilai 2 poin): pilih P1 +2 atau P2 +2."
         else:
-            canvas.create_text(
-                center_x,
-                height * 0.84,
-                text="POLA:  W  /  R  /  TL  /  TR",
-                fill=TEXT,
-                font=(FONT.M, 12, "bold"),
+            text = (
+                f"Pola {self.round_num}: pilih pemenang rally "
+                f"(tombol atau tekan 1 / 2)."
+            )
+        self.status.configure(text=text, text_color=CLR.MUTED)
+
+    def _update_controls(self) -> None:
+        playing = self.fx is not None
+        for button, points in self._point_buttons:
+            allowed = (
+                not playing and not self.match_finished
+                and points == round_point_value(self.round_num, TOTAL_ROUNDS)
+            )
+            button.configure(state="normal" if allowed else "disabled")
+        self.reset_button.configure(state="disabled" if playing else "normal")
+
+    # ── actions ───────────────────────────────────────────────────────────
+    def _quick_win(self, player: int) -> None:
+        if not self.match_finished:
+            self.start_animation(
+                player, round_point_value(self.round_num, TOTAL_ROUNDS),
             )
 
-        if impact_age:
-            shake_decay = math.exp(-impact_age * 18)
-            shake_x = math.sin(impact_age * 115) * 13 * shake_decay
-            shake_y = math.cos(impact_age * 93) * 8 * shake_decay
-            canvas.move("all", shake_x, shake_y)
-
-    @staticmethod
-    def _rotate_point(
-        x: float,
-        y: float,
-        center_x: float,
-        center_y: float,
-        angle: float,
-    ) -> tuple[float, float]:
-        dx, dy = x - center_x, y - center_y
-        return (
-            center_x + dx * math.cos(angle) - dy * math.sin(angle),
-            center_y + dx * math.sin(angle) + dy * math.cos(angle),
-        )
-
-    def _draw_impact_burst(
-        self,
-        center_x: float,
-        center_y: float,
-        progress: float,
-        winner: int,
-    ) -> None:
-        age = (progress - 0.18) / 0.5
-        if not winner or not 0 <= age <= 1:
+    def start_animation(self, winner: int, point_value: int = 1) -> None:
+        if self.fx is not None or self.match_finished:
             return
-
-        canvas = self.canvas
-        team_color = P1_COLOR if winner == 1 else P2_COLOR
-
-        for ring_index in range(2):
-            ring_age = max(0.0, min(1.0, age * 1.35 - ring_index * 0.24))
-            if ring_age <= 0:
-                continue
-            radius = 30 + ring_age * 205
-            canvas.create_oval(
-                center_x - radius,
-                center_y - radius * 0.58,
-                center_x + radius,
-                center_y + radius * 0.58,
-                outline=team_color if ring_index else GOLD,
-                width=max(1, round(4 * (1 - ring_age))),
-            )
-
-        for index in range(36):
-            angle = (2 * math.pi * index / 36) + 0.08 * math.sin(index * 2.4)
-            speed = 105 + 62 * (0.5 + 0.5 * math.sin(index * 4.1))
-            distance = speed * age
-            gravity = 76 * age * age
-            x = center_x + math.cos(angle) * distance
-            y = center_y + math.sin(angle) * distance + gravity
-            tail_distance = max(0.0, distance - 15 * (1 - age * 0.35))
-            tail_x = center_x + math.cos(angle) * tail_distance
-            tail_y = center_y + math.sin(angle) * tail_distance + gravity * 0.82
-            color = (team_color, GOLD, *TILE_COLORS)[index % (2 + len(TILE_COLORS))]
-            canvas.create_line(
-                tail_x,
-                tail_y,
-                x,
-                y,
-                fill=color,
-                width=2 if index % 3 else 3,
-            )
-
-            shard_size = 2 + (index % 4)
-            shard_angle = angle + age * 4
-            points = []
-            for corner in range(4):
-                corner_angle = shard_angle + corner * math.pi / 2
-                points.extend((
-                    x + math.cos(corner_angle) * shard_size,
-                    y + math.sin(corner_angle) * shard_size,
-                ))
-            canvas.create_polygon(points, fill=color, outline="")
-
-    def _draw_player_panel(
-        self,
-        player: int,
-        box: tuple[float, float, float, float],
-        color: str,
-        winner: int,
-        loser: int,
-        pulse: float,
-        impact: float,
-    ) -> None:
-        canvas = self.canvas
-        x1, y1, x2, y2 = box
-        is_winner = player == winner
-        is_loser = player == loser
-        fill = PANEL_DIM if is_loser and impact > 0.15 else PANEL
-        outline = color if is_winner else CLR.BORDER
-        outline_width = 2 + round(pulse * 3 * impact) if is_winner else 2
-
-        canvas.create_rectangle(
-            x1, y1, x2, y2,
-            fill=fill,
-            outline=outline,
-            width=outline_width,
-        )
-        canvas.create_rectangle(
-            x1 + 1, y1 + 1, x2 - 1, y1 + 11,
-            fill=color if not is_loser or impact < 0.15 else CLR.BORDER,
-            outline="",
-        )
-        canvas.create_text(
-            (x1 + x2) / 2,
-            y1 + 39,
-            text=f"PEMAIN {player}",
-            fill=color if not is_loser or impact < 0.15 else MUTED,
-            font=(FONT.P, 13, "bold"),
-        )
-        score = self.scores[player]
-        canvas.create_text(
-            (x1 + x2) / 2,
-            y1 + 98,
-            text=str(score),
-            fill=TEXT if not is_loser or impact < 0.15 else MUTED,
-            font=(FONT.P, 48, "bold"),
-        )
-        canvas.create_text(
-            (x1 + x2) / 2,
-            y1 + 135,
-            text="POIN",
-            fill=MUTED,
-            font=(FONT.P, 9, "bold"),
-        )
-
-        if is_winner and impact > 0:
-            radius = 30 + pulse * 34 * impact
-            cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
-            canvas.create_oval(
-                cx - radius, cy - radius, cx + radius, cy + radius,
-                outline=color,
-                width=2,
-            )
-            if self._awarded:
-                canvas.create_text(
-                    cx,
-                    y2 - 29 - impact * 23,
-                    text="+1",
-                    fill=GOLD,
-                    font=(FONT.P, 18, "bold"),
-                )
-
-        if is_loser and impact > 0.35:
-            canvas.create_text(
-                (x1 + x2) / 2,
-                y2 - 27,
-                text="TERLAMBAT",
-                fill=MUTED,
-                font=(FONT.P, 10, "bold"),
-            )
-        elif not winner:
-            canvas.create_text(
-                (x1 + x2) / 2,
-                y2 - 27,
-                text="SIAP BEREBUT",
-                fill=MUTED,
-                font=(FONT.P, 9, "bold"),
-            )
-
-    def _draw_point_trail(
-        self,
-        winner: int,
-        progress: float,
-        center_x: float,
-        center_y: float,
-        board_size: float,
-        panel_top: float,
-        left_box: tuple[float, float, float, float],
-        right_box: tuple[float, float, float, float],
-    ) -> None:
-        canvas = self.canvas
-        target_box = left_box if winner == 1 else right_box
-        start_x = center_x - board_size / 2 if winner == 1 else center_x + board_size / 2
-        end_x = (target_box[0] + target_box[2]) / 2
-        start_y = center_y
-        end_y = panel_top + 47
-        travel = max(0.0, min(1.0, (progress - 0.12) / 0.64))
-        eased = 1 - (1 - travel) ** 3
-        control_x = (start_x + end_x) / 2
-        control_y = min(start_y, end_y) - 90
-
-        def point_at(amount: float) -> tuple[float, float]:
-            inverse = 1 - amount
-            return (
-                inverse * inverse * start_x
-                + 2 * inverse * amount * control_x
-                + amount * amount * end_x,
-                inverse * inverse * start_y
-                + 2 * inverse * amount * control_y
-                + amount * amount * end_y,
-            )
-
-        trail_from = max(0.0, eased - 0.2)
-        trail = [
-            point_at(trail_from + (eased - trail_from) * index / 8)
-            for index in range(9)
-        ]
-        canvas.create_line(
-            *[coordinate for point in trail for coordinate in point],
-            fill=GOLD,
-            width=4,
-            capstyle=tk.ROUND,
-            smooth=True,
-        )
-        current_x, current_y = point_at(eased)
-        radius = 8 + math.sin(progress * 36) ** 2 * 5
-        for ghost_index in range(3, 0, -1):
-            ghost_x, ghost_y = point_at(max(0.0, eased - ghost_index * 0.035))
-            ghost_radius = radius * (1 - ghost_index * 0.18)
-            canvas.create_oval(
-                ghost_x - ghost_radius,
-                ghost_y - ghost_radius,
-                ghost_x + ghost_radius,
-                ghost_y + ghost_radius,
-                fill=CLR.GOLD_DARK,
-                outline="",
-            )
-        canvas.create_oval(
-            current_x - radius,
-            current_y - radius,
-            current_x + radius,
-            current_y + radius,
-            fill=GOLD,
-            outline=TEXT,
-            width=2,
-        )
-        if travel > 0.4:
-            canvas.create_text(
-                current_x,
-                current_y - 23,
-                text="+1",
-                fill=GOLD,
-                font=(FONT.P, 12, "bold"),
-            )
-
-    def start_animation(self, winner: int) -> None:
-        if self._animation is not None:
+        if point_value != round_point_value(self.round_num, TOTAL_ROUNDS):
             return
-
-        self._animation = {
-            "winner": winner,
-            "started": time.perf_counter(),
-            "duration": 2.25,
-        }
-        self._awarded = False
-        self.status.configure(
-            text=f"Pemain {winner} lebih cepat menekan! Poin sedang direbut...",
-            text_color=GOLD,
+        state = ClashState(
+            winner=winner,
+            point_value=point_value,
+            scores_before=dict(self.scores),
+            local_player=self._local_player(),
+            round_num=self.round_num,
+            total_rounds=9 if self.round_num >= 9 else TOTAL_ROUNDS,
+            history=list(self.history),
         )
-        self._set_controls_enabled(False)
-        self._tick_animation()
+        self.fx = ArcadeClashFX(self.canvas, state, on_event=self._on_fx_event)
+        self._update_controls()
+        self.status.configure(text="...", text_color=CLR.GOLD)
+        speed = 0.3 if self.slowmo.get() else 1.0
+        self.fx.play(on_done=lambda: self._finish(state), speed=speed)
 
-    def _tick_animation(self) -> None:
-        if self._animation is None:
+    def _on_fx_event(self, name: str) -> None:
+        state = self.fx.state if self.fx else None
+        if state is None:
             return
-        elapsed = time.perf_counter() - float(self._animation["started"])
-        duration = float(self._animation["duration"])
-        progress = min(elapsed / duration, 1.0)
+        if self.sfx_enabled.get():
+            self.audio.play_event(name, state)
 
-        if progress >= 0.78 and not self._awarded:
-            winner = int(self._animation["winner"])
-            self.scores[winner] += 1
-            self._awarded = True
-            self.status.configure(
-                text=f"POIN PEMAIN {winner}! Lawan terlambat merebut pola.",
-                text_color=GOLD,
-            )
+        if name == "windup":
+            text = "SIAPA LEBIH CEPAT..."
+        elif name == "impact":
+            text = f"Pemain {state.winner} lebih cepat!"
+        elif name == "combo":
+            text = f"COMBO x{state.streak}!"
+        elif name.startswith("token"):
+            text = f"PEMAIN {state.winner} MEREBUT {state.point_value} POIN!"
+        elif name == "round_card":
+            text = f"Bersiap untuk Pola {state.round_num + 1}..."
+        elif name in ("ready", "set"):
+            text = f"Pola {state.round_num + 1}: {name.upper()}..."
+        elif name == "go":
+            text = f"Pola {state.round_num + 1} dimulai."
+        else:
+            winner = state.final_winner
+            text = f"Pemain {winner} memenangkan pertandingan!"
+        self.status.configure(text=text, text_color=CLR.GOLD)
 
-        self._draw_scene(progress)
-        if progress < 1:
-            self._animation_job = self.after(30, self._tick_animation)
-            return
-
-        self._animation = None
-        self._animation_job = None
-        self._set_controls_enabled(True)
-        self._draw_scene()
-
-    def _set_controls_enabled(self, enabled: bool) -> None:
-        state = "normal" if enabled else "disabled"
-        self.p1_button.configure(state=state)
-        self.p2_button.configure(state=state)
-        self.reset_button.configure(state=state)
+    def _finish(self, state: ClashState) -> None:
+        self.scores = dict(state.scores_after)
+        self.history.append(state.winner)
+        if state.match_over:
+            self._final_fx = self.fx
+        self.fx = None
+        self._update_controls()
+        self._set_guide_status()
+        self._draw_idle()
 
     def reset_scores(self) -> None:
-        if self._animation is not None:
+        if self.fx is not None:
             return
-        self.scores = {1: 3, 2: 3}
-        self.status.configure(
-            text="Skor direset. Pilih pemenang untuk melihat animasi.",
-            text_color=MUTED,
-        )
-        self._draw_scene()
+        self.scores = dict(START_SCORES)
+        self.history = list(START_HISTORY)
+        self._final_fx = None
+        self._update_controls()
+        self._set_guide_status()
+        self._draw_idle()
+
+    def _on_close(self) -> None:
+        if self.fx is not None:
+            self.fx.cancel()
+        self.audio.close()
+        self.destroy()
 
 
 if __name__ == "__main__":

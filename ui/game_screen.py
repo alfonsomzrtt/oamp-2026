@@ -31,6 +31,7 @@ from config import (
 )
 from state import STATE
 from ui.theme import CLR, FONT, RADIUS
+from ui.arcade_fx import ArcadeAudioPlayer, ArcadeClashFX, ClashState, FX_BG
 from ui.window_utils import maximize_window
 from ui.widgets import SectionLabel, BorderedImageFrame, StatCard, PatternResultRow
 from core.camera import CameraThread, open_camera
@@ -148,6 +149,11 @@ class GameScreen(customtkinter.CTk):
         self._serial_thread: SerialReaderThread | None = None
         self._poll_job    = None
         self._game_running = False
+        # WebSocket callbacks arrive on a worker thread. Queue them for the
+        # Tk event loop instead of calling ``after`` from that thread.
+        self._ws_message_q: queue.SimpleQueue[dict] = queue.SimpleQueue()
+        self._ws_dispatch_job = None
+        self._closing = False
 
         # ── Game state ────────────────────────────────────────────────────────
         self.current_question = 1
@@ -162,8 +168,6 @@ class GameScreen(customtkinter.CTk):
         if self._arcade_mode:
             fixed_patterns = {}
         self._arcade_scores = {1: 0, 2: 0}
-        self._arcade_candidates: dict[int, tuple[float, float]] = {}
-        self._arcade_resolution_job = None
         self._arcade_result_round = 0
         self._arcade_answer_sent = False
         self._arcade_answer_streak = 0
@@ -171,6 +175,12 @@ class GameScreen(customtkinter.CTk):
         self._arcade_overlay_job = None
         self._arcade_overlay_canvas = None
         self._arcade_final_winner: int | None = None
+        self._arcade_history: list[int] = []
+        self._arcade_match_finished = False
+        self._arcade_fx: ArcadeClashFX | None = None
+        self._arcade_audio: ArcadeAudioPlayer | None = (
+            ArcadeAudioPlayer() if self._arcade_mode else None
+        )
 
         room_key = STATE.tournament_room_code if STATE.tournament_mode else STATE.current_room_code
         self._arcade_room_code = room_key
@@ -185,12 +195,13 @@ class GameScreen(customtkinter.CTk):
             rng=session_rng,
             fixed_patterns=fixed_patterns,
         )
-        if self._arcade_mode:
-            deuce = random_deuce_pattern(
+        self._arcade_tiebreak_pattern: Pattern | None = (
+            random_deuce_pattern(
                 rng=session_rng,
-                excluded_patterns=self._session_patterns[:-1],
+                excluded_patterns=self._session_patterns,
             )
-            self._session_patterns[-1] = deuce
+            if self._arcade_mode else None
+        )
         self._patterns_by_id: dict[str, Pattern] = {
             pattern.pattern_id: pattern for pattern in self._session_patterns
         }
@@ -215,6 +226,7 @@ class GameScreen(customtkinter.CTk):
 
         # multiplayer
         self._pending_match_start  = False
+        self._match_start_countdown_started = False
         self._pending_match_result = None
         self._heartbeat_active     = False
         self._action_bar_built     = False
@@ -244,6 +256,7 @@ class GameScreen(customtkinter.CTk):
 
         self._build_ui()
         maximize_window(self)
+        self._schedule_ws_dispatch()
 
         if BUTTON_MODE:
             self._serial_thread = SerialReaderThread()
@@ -254,6 +267,13 @@ class GameScreen(customtkinter.CTk):
                 text="⏳ Menunggu lawan...", state="disabled", fg_color=CLR.CARD,
             )
             self._setup_ws()
+            self.after(0, self._retry_send_ready)
+            # RoomScreen only launches GameScreen after the server reports the
+            # room as "playing" (both participants joined and marked ready).
+            # Start from that confirmed transition instead of waiting for a
+            # second WebSocket match_start message that some relays do not send.
+            self._pending_match_start = True
+            self.after(0, self._try_start_competition)
 
         maximize_window(self)
 
@@ -371,7 +391,7 @@ class GameScreen(customtkinter.CTk):
         )
         self._celebration_lbl.place(relx=0.5, rely=0.5, anchor="center")
         self._arcade_overlay_canvas = tk.Canvas(
-            self._design_frame, bg=CLR.BG, highlightthickness=0, bd=0,
+            self, bg=FX_BG, highlightthickness=0, bd=0,
         )
 
     def _build_left_panel(self):
@@ -839,14 +859,22 @@ class GameScreen(customtkinter.CTk):
         if hasattr(self, "_arcade_score_lbl"):
             self._arcade_score_lbl.configure(text=f"P1  {p1}     —     {p2}  P2")
         if hasattr(self, "_arcade_round_lbl"):
-            if self.current_question == len(self._session_patterns):
-                text = "SOAL DEUCE • NILAI 2 POIN"
+            if self.current_question >= 9:
+                text = "TIE-BREAK x2 • NILAI 2 POIN"
             else:
-                text = f"SOAL {self.current_question}/{len(self._session_patterns)} • NILAI 1 POIN"
+                text = f"SOAL {self.current_question}/8 • NILAI 1 POIN"
             self._arcade_round_lbl.configure(text=text)
 
     def _submit_arcade_answer(self):
         if self._arcade_answer_lock or not self.timer_running:
+            return
+        ws = STATE.ws_client
+        if not (ws and ws.connected):
+            if hasattr(self, "_arcade_round_lbl"):
+                self._arcade_round_lbl.configure(
+                    text="Koneksi pertandingan terputus — jawaban belum terkirim",
+                )
+            print(">>> [ARCADE] Answer not sent: WebSocket disconnected")
             return
         self._arcade_answer_lock = True
         self._arcade_answer_sent = True
@@ -859,61 +887,54 @@ class GameScreen(customtkinter.CTk):
             "round": self.current_question,
             "elapsed": round(elapsed, 3),
         }
-        ws = STATE.ws_client
-        if ws and ws.connected:
-            ws.send(message)
-        if STATE.player_num == 1:
-            self._record_arcade_candidate(1, self.current_question, elapsed)
+        ws.send(message)
+        print(
+            f">>> [ARCADE] Correct answer submitted: P{STATE.player_num}, "
+            f"round={self.current_question}, ws_connected={bool(ws and ws.connected)}"
+        )
         if hasattr(self, "_arcade_round_lbl"):
-            self._arcade_round_lbl.configure(text="Jawaban benar! Menentukan pemenang rally…")
+            self._arcade_round_lbl.configure(
+                text="Jawaban benar — menunggu keputusan server…",
+            )
+        # Do not resolve a competition rally locally: both clients must
+        # receive the same authoritative result from the room server.
 
-    def _record_arcade_candidate(self, player_num: int, round_num: int, elapsed: float):
-        if (STATE.player_num != 1 or round_num != self.current_question
-                or round_num <= self._arcade_result_round or player_num not in (1, 2)):
-            return
-        self._arcade_candidates.setdefault(
-            player_num,
-            (time.monotonic(), max(0.0, float(elapsed))),
-        )
-        if self._arcade_resolution_job is None:
-            self._arcade_resolution_job = self.after(180, self._resolve_arcade_round)
-
-    def _resolve_arcade_round(self):
-        self._arcade_resolution_job = None
-        if STATE.player_num != 1 or not self._arcade_candidates:
-            return
-        winner = min(
-            self._arcade_candidates,
-            key=lambda player: (self._arcade_candidates[player][0], player),
-        )
-        point_value = 2 if self.current_question == len(self._session_patterns) else 1
-        self._arcade_scores[winner] += point_value
-        result = {
-            "type": "arcade_round_result",
-            "round": self.current_question,
-            "winner": winner,
-            "point_value": point_value,
-            "p1_score": self._arcade_scores[1],
-            "p2_score": self._arcade_scores[2],
-        }
-        ws = STATE.ws_client
-        if ws and ws.connected:
-            ws.send(result)
-        self._apply_arcade_round_result(result)
+    @staticmethod
+    def _arcade_winner_num(result: dict) -> int:
+        """Accept the numeric winner field or legacy P1/P2 server labels."""
+        winner = result.get("winner_num", result.get("winner", 0))
+        if isinstance(winner, str):
+            winner = winner.strip().upper().removeprefix("P")
+        try:
+            return int(winner)
+        except (TypeError, ValueError):
+            return 0
 
     def _apply_arcade_round_result(self, result: dict):
         round_num = int(result.get("round", 0))
-        winner = int(result.get("winner", 0))
+        winner = self._arcade_winner_num(result)
         if round_num != self.current_question or round_num <= self._arcade_result_round:
             return
         if winner not in (1, 2):
             return
 
+        scores_before = dict(self._arcade_scores)
+        history_before = list(self._arcade_history)
         self._arcade_result_round = round_num
         self._arcade_answer_lock = True
         self._arcade_scores[1] = int(result.get("p1_score", self._arcade_scores[1]))
         self._arcade_scores[2] = int(result.get("p2_score", self._arcade_scores[2]))
+        self._arcade_history.append(winner)
         point_value = int(result.get("point_value", 1))
+        match_finished = result.get("match_finished")
+        if match_finished is None:
+            match_finished = (
+                (round_num == 8 and self._arcade_scores[1] != self._arcade_scores[2])
+                or round_num >= 9
+            )
+        self._arcade_match_finished = bool(match_finished)
+        if not self._arcade_match_finished and round_num == 8:
+            self._enable_arcade_tiebreak_round()
         elapsed = round(max(0.0, time.time() - self.start_task), 2)
         self.timer_task_all.append(elapsed if winner == STATE.player_num else 0.0)
         self.variant_played_list.append(self.current_variant)
@@ -921,106 +942,101 @@ class GameScreen(customtkinter.CTk):
         if winner == STATE.player_num:
             record.mark_completed(elapsed)
         else:
-            record.mark_skipped()
+            record.mark_lost()
         self._task_flags[round_num] = False
-        self._update_badge(round_num, state="completed")
+        if round_num <= len(self._badges):
+            self._update_badge(
+                round_num,
+                state="completed" if winner == STATE.player_num else "lost",
+            )
         self._reset_timer()
-        self._refresh_arcade_score()
-        self._show_arcade_point_animation(winner, point_value, round_num)
+        self._show_arcade_point_animation(
+            winner,
+            point_value,
+            round_num,
+            scores_before=scores_before,
+            history_before=history_before,
+        )
 
-    def _show_arcade_point_animation(self, winner: int, point_value: int, round_num: int):
+    def _enable_arcade_tiebreak_round(self) -> None:
+        if len(self._session_patterns) >= 9 or self._arcade_tiebreak_pattern is None:
+            return
+        tiebreak = self._arcade_tiebreak_pattern
+        self._session_patterns.append(tiebreak)
+        self._patterns_by_id[tiebreak.pattern_id] = tiebreak
+        self._question_results.append(SessionQuestionRecord(tiebreak))
+        self._task_flags[9] = True
+
+    def _arcade_player_names(self) -> dict[int, str] | None:
+        names: dict[int, str] = {}
+        if STATE.player_num in (1, 2) and getattr(STATE, "nick_name", ""):
+            names[STATE.player_num] = STATE.nick_name
+            opp_num = 3 - STATE.player_num
+            if self._opp_name:
+                names[opp_num] = self._opp_name
+        return names or None
+
+    def _cancel_arcade_fx(self) -> None:
+        if self._arcade_fx is not None:
+            self._arcade_fx.cancel()
+            self._arcade_fx = None
+
+    def _on_arcade_fx_event(self, event_name: str, state: ClashState) -> None:
+        if self._arcade_audio is not None:
+            self._arcade_audio.play_event(event_name, state)
+        if event_name.startswith("token"):
+            self._refresh_arcade_score()
+
+    def _show_arcade_point_animation(
+        self,
+        winner: int,
+        point_value: int,
+        round_num: int,
+        *,
+        scores_before: dict[int, int] | None = None,
+        history_before: list[int] | None = None,
+    ):
+        self._cancel_arcade_fx()
         canvas = self._arcade_overlay_canvas
         canvas.place(relx=0, rely=0, relwidth=1, relheight=1)
-        canvas.lift()
-        started = time.monotonic()
-        duration = 1.45
-        loser = 3 - winner
+        canvas.tk.call("raise", canvas._w)
+        canvas.update_idletasks()
 
-        def draw():
-            if not canvas.winfo_exists():
-                return
-            width = max(canvas.winfo_width(), 320)
-            height = max(canvas.winfo_height(), 240)
-            progress = min(1.0, (time.monotonic() - started) / duration)
-            eased = 1 - (1 - progress) ** 3
-            canvas.delete("all")
-            canvas.create_rectangle(0, 0, width, height, fill=CLR.BG, outline="")
-            center_x, center_y = width / 2, height / 2
-            canvas.create_text(
-                center_x, height * 0.15,
-                text=f"PEMAIN {winner} MEREBUT {point_value} POIN!",
-                fill=CLR.GOLD, font=(FONT.P, 20, "bold"),
-            )
-            panel_width = min(width * 0.36, 270)
-            panel_height = min(height * 0.42, 150)
-            left_x, right_x = width * 0.25, width * 0.75
-            panel_y = center_y
-            for player, x in ((1, left_x), (2, right_x)):
-                color = CLR.ACCENT if player == 1 else CLR.DANGER
-                winning = player == winner
-                canvas.create_rectangle(
-                    x - panel_width / 2, panel_y - panel_height / 2,
-                    x + panel_width / 2, panel_y + panel_height / 2,
-                    fill=CLR.CARD if winning else CLR.SIDEBAR,
-                    outline=color if winning else CLR.BORDER,
-                    width=4 if winning else 2,
-                )
-                canvas.create_text(
-                    x, panel_y - 25, text=f"PEMAIN {player}",
-                    fill=color if winning else CLR.MUTED,
-                    font=(FONT.P, 13, "bold"),
-                )
-                canvas.create_text(
-                    x, panel_y + 18, text=str(self._arcade_scores[player]),
-                    fill=CLR.TEXT if winning else CLR.MUTED,
-                    font=(FONT.P, 34, "bold"),
-                )
-            start_x = center_x
-            target_x = left_x if winner == 1 else right_x
-            token_x = start_x + (target_x - start_x) * eased
-            token_y = center_y - 70 * math.sin(progress * math.pi)
-            radius = 8 + 4 * math.sin(progress * math.pi)
-            canvas.create_oval(
-                token_x - radius, token_y - radius,
-                token_x + radius, token_y + radius,
-                fill=CLR.GOLD, outline=CLR.TEXT, width=2,
-            )
-            canvas.create_text(
-                center_x, height * 0.82,
-                text=(f"PEMAIN {loser} KEHILANGAN PEREBUTAN POIN"
-                      if winner != STATE.player_num
-                      else "LAWAN KEHILANGAN PEREBUTAN POIN"),
-                fill=CLR.MUTED, font=(FONT.P, 12, "bold"),
-            )
-            next_notice = (
-                "PERTANDINGAN SELESAI"
-                if round_num >= len(self._session_patterns)
-                else f"BERSIAP KE POLA {round_num + 1}"
-            )
-            canvas.create_text(
-                center_x, height * 0.91, text=next_notice,
-                fill=CLR.TEXT, font=(FONT.P, 11, "bold"),
-            )
-            if progress < 1:
-                self._arcade_overlay_job = self.after(30, draw)
-            else:
-                self._arcade_overlay_job = self.after(
-                    450, lambda: self._advance_arcade_round(round_num),
-                )
+        if scores_before is None:
+            scores_before = dict(self._arcade_scores)
+            if winner in (1, 2):
+                scores_before[winner] = max(0, scores_before[winner] - point_value)
 
-        draw()
+        state = ClashState(
+            winner=winner,
+            point_value=point_value,
+            scores_before=scores_before,
+            scores_after=dict(self._arcade_scores),
+            local_player=STATE.player_num,
+            round_num=round_num,
+            total_rounds=len(self._session_patterns),
+            history=list(history_before or []),
+            player_names=self._arcade_player_names(),
+            match_finished=self._arcade_match_finished,
+        )
+        self._arcade_fx = ArcadeClashFX(
+            canvas,
+            state,
+            on_event=lambda name: self._on_arcade_fx_event(name, state),
+        )
+        self._arcade_fx.play(on_done=lambda: self._advance_arcade_round(round_num))
 
     def _advance_arcade_round(self, resolved_round: int):
+        self._cancel_arcade_fx()
         self._arcade_overlay_job = None
-        self._arcade_overlay_canvas.place_forget()
-        if resolved_round >= len(self._session_patterns):
+        if self._arcade_match_finished or resolved_round >= len(self._session_patterns):
             p1, p2 = self._arcade_scores[1], self._arcade_scores[2]
             self._arcade_final_winner = 1 if p1 > p2 else 2 if p2 > p1 else 0
-            self.end_test()
+            self.end_test(skip_celebration=True)
+            self._arcade_overlay_canvas.place_forget()
             return
 
         self.current_question = resolved_round + 1
-        self._arcade_candidates.clear()
         self._arcade_answer_sent = False
         self._arcade_answer_lock = False
         self._arcade_answer_streak = 0
@@ -1031,6 +1047,10 @@ class GameScreen(customtkinter.CTk):
         _fire_event("level_start", level=self.current_question)
         self._reset_timer()
         self._start_timer()
+        self._arcade_overlay_canvas.place_forget()
+        # Repaint after the point overlay is removed so the next pattern is
+        # visible even if the canvas configure event was swallowed meanwhile.
+        self.after_idle(self._render_pattern_image)
 
     # ── Game flow ─────────────────────────────────────────────────────────────
 
@@ -1080,12 +1100,16 @@ class GameScreen(customtkinter.CTk):
     def _start_game(self):
         self._reset_tug_state()
         if self._arcade_mode:
+            self._cancel_arcade_fx()
             self._arcade_scores = {1: 0, 2: 0}
-            self._arcade_candidates.clear()
+            self._arcade_history = []
+            self._arcade_match_finished = False
             self._arcade_result_round = 0
             self._arcade_answer_sent = False
             self._arcade_answer_lock = False
             self._arcade_final_winner = None
+            if self._arcade_overlay_canvas is not None:
+                self._arcade_overlay_canvas.place_forget()
         self._show_tug_panel()
         self._refresh_arcade_score()
         self._load_level_pattern(self.current_question)
@@ -1164,7 +1188,8 @@ class GameScreen(customtkinter.CTk):
                 break
 
         if result is not None:
-            self._update_cam_display(result.img_display)
+            if self._arcade_fx is None:
+                self._update_cam_display(result.img_display)
             if result.is_complete:
                 self._check_answer(result.sorted_design)
 
@@ -1354,7 +1379,7 @@ class GameScreen(customtkinter.CTk):
 
     # ── End test ──────────────────────────────────────────────────────────────
 
-    def end_test(self):
+    def end_test(self, skip_celebration: bool = False):
         self._hide_tug_panel()
         self._stop_heartbeat()
         self._stop_threads()
@@ -1374,6 +1399,9 @@ class GameScreen(customtkinter.CTk):
             )
             visuo_spatial = compute_visuo_spatial(age_real, age_cog)
 
+        if skip_celebration:
+            self._finish_test(total_time, age_real, age_cog, visuo_spatial)
+            return
         self._show_celebration("TES SELESAI!", duration=2500)
         self.after(2500, lambda: self._finish_test(
             total_time, age_real, age_cog, visuo_spatial,
@@ -1410,7 +1438,7 @@ class GameScreen(customtkinter.CTk):
         result_thread = None
         if uid:
             result_thread = submit_results(uid, payload)
-            self._results_save_message = "Data sesi dikirim ke layanan"
+            self._results_save_message = "Data sesi dikirim ke web"
         else:
             payload["question_results"] = [
                 record.to_payload() for record in self._question_results
@@ -1430,8 +1458,8 @@ class GameScreen(customtkinter.CTk):
                 player_num=p_num, score=score,
             )
 
-        if (not self._arcade_mode and STATE.is_multiplayer
-                and not STATE.tournament_mode and STATE.current_room_code and uid):
+        if (STATE.is_multiplayer and not STATE.tournament_mode
+                and STATE.current_room_code and uid):
             if result_thread:
                 result_thread.join(timeout=15)
             submit_duel_result(STATE.current_room_code, uid, STATE.player_num, score)
@@ -1538,6 +1566,12 @@ class GameScreen(customtkinter.CTk):
         # Duel result (multiplayer)
         if STATE.is_multiplayer and STATE.current_room_code and not STATE.tournament_mode:
             self._build_duel_banner()
+        if self._arcade_mode and self._arcade_final_winner in (1, 2):
+            self._apply_match_result(
+                str(self._arcade_final_winner),
+                self._arcade_scores[1],
+                self._arcade_scores[2],
+            )
 
         # Per-question patterns and times
         attempted_questions = [
@@ -1626,11 +1660,7 @@ class GameScreen(customtkinter.CTk):
             p1_score, p2_score = self._arcade_scores[1], self._arcade_scores[2]
             self._p1_score_lbl.configure(text=f"P1: {p1_score}")
             self._p2_score_lbl.configure(text=f"P2: {p2_score}")
-            if self._arcade_final_winner in (1, 2):
-                self._apply_match_result(
-                    str(self._arcade_final_winner), p1_score, p2_score,
-                )
-        else:
+        if STATE.is_multiplayer and STATE.current_room_code:
             poll_duel_result(STATE.current_room_code, callback=self._on_duel_result)
 
     def _on_duel_result(self, decided: bool, data: dict):
@@ -1746,15 +1776,14 @@ class GameScreen(customtkinter.CTk):
     # ── Level UI ──────────────────────────────────────────────────────────────
 
     def _show_level_btn(self, level: int):
-        level_count = len(self._session_patterns)
-        label = "SOAL DEUCE" if self._arcade_mode and level == level_count else f"LEVEL {level} / {MAX_LEVEL}"
+        label = "TIE-BREAK x2" if self._arcade_mode and level >= 9 else f"LEVEL {level} / {MAX_LEVEL}"
         if hasattr(self, "_status_lbl"):
             self._status_lbl.configure(
                 text=f"MODE: {STATE.current_mode.upper()}  |  {label}",
             )
         self.level_text.configure(
-            text=(f"SOAL DEUCE • {level}/{level_count}"
-                  if self._arcade_mode and level == level_count
+            text=(f"TIE-BREAK x2 • {level}/9"
+                  if self._arcade_mode and level >= 9
                   else f"LEVEL {level} / {MAX_LEVEL}"),
         )
         self._update_badge(level, state="active")
@@ -1767,6 +1796,8 @@ class GameScreen(customtkinter.CTk):
             elif n == level:
                 if state == "active":
                     badge.configure(text=str(n), fg_color=CLR.LEVEL_ACTIVE, text_color=CLR.TEXT)
+                elif state in ("lost", "skipped"):
+                    badge.configure(text="×", fg_color=CLR.DANGER, text_color=CLR.TEXT)
                 else:
                     badge.configure(text="✓", fg_color=CLR.LEVEL_DONE, text_color=CLR.TEXT)
             else:
@@ -1828,24 +1859,46 @@ class GameScreen(customtkinter.CTk):
         self.after(300, lambda: self._retry_send_ready(attempt + 1))
 
     def _on_ws_msg(self, data: dict):
+        # Called by websocket-client's background thread. Tk calls from this
+        # thread can race window teardown and silently drop match results.
+        if self._closing:
+            return
+        self._ws_message_q.put(data)
+
+    def _schedule_ws_dispatch(self):
+        if self._closing:
+            return
         try:
-            self.after(0, lambda d=data: self._handle_ws(d))
-        except Exception:
-            pass
+            self._ws_dispatch_job = self.after(25, self._drain_ws_messages)
+        except tk.TclError:
+            self._ws_dispatch_job = None
+
+    def _drain_ws_messages(self):
+        self._ws_dispatch_job = None
+        if self._closing:
+            return
+        while True:
+            try:
+                data = self._ws_message_q.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                self._handle_ws(data)
+            except Exception as exc:
+                print(f">>> [WS] UI message handling failed: {exc}")
+        self._schedule_ws_dispatch()
 
     def _handle_ws(self, data: dict):
         t = data.get("type", "")
-        if t == "arcade_answer" and self._arcade_mode:
-            if STATE.player_num == 1:
-                try:
-                    self._record_arcade_candidate(
-                        int(data.get("player_num", 0)),
-                        int(data.get("round", 0)),
-                        float(data.get("elapsed", 0.0)),
-                    )
-                except (TypeError, ValueError):
-                    return
-        elif t == "arcade_round_result" and self._arcade_mode:
+        if t == "arcade_round_result":
+            p1_score = data.get("p1_score", self._arcade_scores[1])
+            p2_score = data.get("p2_score", self._arcade_scores[2])
+            print(
+                f">>> [ARCADE] Round result received: round={data.get('round')} "
+                f"winner={data.get('winner_num', data.get('winner'))} "
+                f"score={p1_score}-{p2_score}"
+            )
+        if t == "arcade_round_result" and self._arcade_mode:
             try:
                 self._apply_arcade_round_result(data)
             except (TypeError, ValueError):
@@ -1954,9 +2007,12 @@ class GameScreen(customtkinter.CTk):
     def _try_start_competition(self):
         if not STATE.is_multiplayer or not self._pending_match_start:
             return
+        if self._match_start_countdown_started:
+            return
         if self._voice_preview_active:
             return
         self._pending_match_start = False
+        self._match_start_countdown_started = True
         self.button_0.grid_remove()
         self._voice_preview_btn.grid_remove()
         self._show_tug_panel()
@@ -2033,7 +2089,21 @@ class GameScreen(customtkinter.CTk):
         self.destroy()
 
     def cleanup(self):
-        for job_name in ("_arcade_resolution_job", "_arcade_overlay_job"):
+        self._closing = True
+        if self._ws_dispatch_job:
+            try:
+                self.after_cancel(self._ws_dispatch_job)
+            except Exception:
+                pass
+            self._ws_dispatch_job = None
+        self._cancel_arcade_fx()
+        if getattr(self, "_arcade_audio", None) is not None:
+            try:
+                self._arcade_audio.close()
+            except Exception:
+                pass
+            self._arcade_audio = None
+        for job_name in ("_arcade_overlay_job",):
             job = getattr(self, job_name, None)
             if job:
                 try:

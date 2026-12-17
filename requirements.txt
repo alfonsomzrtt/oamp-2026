@@ -1,6 +1,6 @@
 numpy
 opencv-python
-torch
+# torch
 soundfile
 sounddevice
 gitpython
@@ -13,7 +13,7 @@ tqdm
 seaborn
 scikit-learn
 python-dotenv
-mediapipe==0.10.35
+# mediapipe==0.10.35
 ultralytics
 pyserial
 requests

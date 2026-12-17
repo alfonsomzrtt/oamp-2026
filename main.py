@@ -108,15 +108,7 @@ if __name__ == "__main__":
         # Sync camera env vars ke STATE sebelum InputScreen dibuka
         STATE.sync_from_config()
 
-        # ── ParticipantScreen ─────────────────────────────────────────────────
-        from ui.participant_screen import ParticipantScreen
-        participant = ParticipantScreen()
-        participant.mainloop()
-
-        if not STATE.nick_name:
-            sys.exit(0)
-
-        # ── InputScreen (lobby/setup) ──────────────────────────────────────────
+        # ── InputScreen (lobby/setup: Search + Face ID F455 + Camera) ─────────
         from ui.input_screen import InputScreen
         inp = InputScreen(model=model, face_assets=face_assets)
         inp.after(200, inp.start_camera_preview)
@@ -124,7 +116,11 @@ if __name__ == "__main__":
         inp.mainloop()
 
         # User tutup window tanpa selesai input
-        if not STATE.nick_name:
+        if inp.user_cancelled:
+            sys.exit(0)
+        if STATE.current_mode == "competition" and (
+            not STATE.current_participant_uid or not STATE.nick_name
+        ):
             sys.exit(0)
 
         # ── RoomScreen (competition + bukan tournament yang sudah punya room) ─
