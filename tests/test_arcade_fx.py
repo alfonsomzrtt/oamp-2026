@@ -214,6 +214,68 @@ class ArcadeClashFXTests(unittest.TestCase):
         self.assertIsNone(fx._job)
         self.assertIn(job_id, canvas.cancelled)
 
+    def test_point_only_mode_omits_countdown_and_game_events(self):
+        canvas = _FakeCanvas()
+        events: list[str] = []
+        state = ClashState(
+            winner=1,
+            point_value=1,
+            scores_before={1: 1, 2: 0},
+            local_player=1,
+            round_num=2,
+            total_rounds=8,
+            history=[1],
+        )
+        fx = ArcadeClashFX(canvas, state, on_event=events.append, seed=3, mode="point_only")
+        for i in range(11):
+            t = fx.duration * (i / 10)
+            fx.render(t)
+            fx._fire_events(t + 0.05)
+
+        self.assertEqual(events, ["windup", "impact", "combo", "token_1"])
+        for forbidden in ("round_card", "ready", "set", "go", "game"):
+            self.assertNotIn(forbidden, events)
+
+    def test_countdown_only_mode_fires_only_countdown_or_game_events(self):
+        canvas = _FakeCanvas()
+        events_round: list[str] = []
+        round_state = ClashState(
+            winner=1,
+            point_value=1,
+            scores_before={1: 1, 2: 0},
+            local_player=1,
+            round_num=2,
+            total_rounds=8,
+            history=[1],
+        )
+        fx_round = ArcadeClashFX(
+            canvas, round_state, on_event=events_round.append, seed=3, mode="countdown_only",
+        )
+        for i in range(11):
+            t = fx_round.duration * (i / 10)
+            fx_round.render(t)
+            fx_round._fire_events(t + 0.05)
+        self.assertEqual(events_round, ["round_card", "ready", "set", "go"])
+
+        events_final: list[str] = []
+        final_state = ClashState(
+            winner=1,
+            point_value=1,
+            scores_before={1: 4, 2: 3},
+            local_player=1,
+            round_num=8,
+            total_rounds=8,
+            history=[1, 2, 1, 2, 1, 1, 2],
+        )
+        fx_final = ArcadeClashFX(
+            canvas, final_state, on_event=events_final.append, seed=3, mode="countdown_only",
+        )
+        for i in range(11):
+            t = fx_final.duration * (i / 10)
+            fx_final.render(t)
+            fx_final._fire_events(t + 0.05)
+        self.assertEqual(events_final, ["game"])
+
 
 class ArcadeAudioMappingTests(unittest.TestCase):
     def test_resolve_clip_name_respects_local_perspective(self):
@@ -314,6 +376,7 @@ class _GameScreenArcadeHarness:
     _cancel_arcade_fx = GameScreen._cancel_arcade_fx
     _on_arcade_fx_event = GameScreen._on_arcade_fx_event
     _show_arcade_point_animation = GameScreen._show_arcade_point_animation
+    _start_arcade_next_round_countdown = GameScreen._start_arcade_next_round_countdown
     _on_arcade_fx_done = GameScreen._on_arcade_fx_done
     _show_arcade_waiting_overlay = GameScreen._show_arcade_waiting_overlay
     _hide_arcade_waiting_overlay = GameScreen._hide_arcade_waiting_overlay
@@ -346,6 +409,7 @@ class _GameScreenArcadeHarness:
         self._arcade_waiting_round: int | None = None
         self._arcade_loser_done_rounds: set[int] = set()
         self._arcade_wait_fallback_job = None
+        self._arcade_last_clash_state = None
         self._arcade_fx = None
         self._arcade_audio = None
         self._arcade_overlay_job = None
@@ -464,6 +528,7 @@ class GameScreenArcadeIntegrationTests(unittest.TestCase):
             self.assertEqual(screen.timer_task_all, [8.45])
             self.assertEqual(screen._question_results[0].status, "completed")
             self.assertEqual(screen._question_results[0].time_seconds, 8.45)
+            self.assertEqual(screen._arcade_fx.mode, "point_only")
 
             screen._on_arcade_fx_done(1, 1)
             self.assertTrue(screen._arcade_waiting_opponent)
@@ -478,6 +543,10 @@ class GameScreenArcadeIntegrationTests(unittest.TestCase):
                 "skipped": False,
             })
             self.assertFalse(screen._arcade_waiting_opponent)
+            self.assertIsNotNone(screen._arcade_fx)
+            self.assertEqual(screen._arcade_fx.mode, "countdown_only")
+            self.assertEqual(screen.current_question, 1)
+            screen._arcade_fx._on_done()
             self.assertEqual(screen.current_question, 2)
             self.assertEqual(screen.timer_task_all, [8.45])
         finally:
@@ -547,6 +616,9 @@ class GameScreenArcadeIntegrationTests(unittest.TestCase):
             self.assertGreaterEqual(screen.timer_task_all[0], 4.9)
             self.assertEqual(screen._question_results[0].status, "lost")
             self.assertEqual(screen._question_results[0].time_seconds, screen.timer_task_all[0])
+            self.assertEqual(screen._arcade_fx.mode, "countdown_only")
+            self.assertEqual(screen.current_question, 1)
+            screen._arcade_fx._on_done()
             self.assertEqual(screen.current_question, 2)
             self.assertEqual(
                 [msg["type"] for msg in fake_ws.sent],
@@ -604,6 +676,9 @@ class GameScreenArcadeIntegrationTests(unittest.TestCase):
             })
             screen._on_arcade_fx_done(1, 1)
             self.assertFalse(screen._arcade_waiting_opponent)
+            self.assertEqual(screen._arcade_fx.mode, "countdown_only")
+            self.assertEqual(screen.current_question, 1)
+            screen._arcade_fx._on_done()
             self.assertEqual(screen.current_question, 2)
         finally:
             STATE.player_num = orig_player

@@ -498,10 +498,12 @@ class GameMultiplayerMixin:
             player_names=self._arcade_player_names(),
             match_finished=self._arcade_match_finished,
         )
+        self._arcade_last_clash_state = state
         self._arcade_fx = ArcadeClashFX(
             canvas,
             state,
             on_event=lambda name: self._on_arcade_fx_event(name, state),
+            mode="point_only",
         )
         self._arcade_fx.play(on_done=lambda: self._on_arcade_fx_done(round_num, winner))
 
@@ -513,11 +515,35 @@ class GameMultiplayerMixin:
 
         if winner == STATE.player_num:
             if resolved_round in getattr(self, "_arcade_loser_done_rounds", set()):
-                self._advance_arcade_round(resolved_round)
+                self._start_arcade_next_round_countdown(resolved_round)
             else:
                 self._show_arcade_waiting_overlay(resolved_round)
         else:
             self._enter_arcade_finishing_after_loss(resolved_round)
+
+    def _start_arcade_next_round_countdown(self, resolved_round: int):
+        self._hide_arcade_waiting_overlay()
+        skip_btn = getattr(self, "_arcade_skip_btn", None)
+        if skip_btn is not None:
+            skip_btn.place_forget()
+        self._cancel_arcade_fx()
+
+        state = getattr(self, "_arcade_last_clash_state", None)
+        canvas = self._arcade_overlay_canvas
+        if state is None or canvas is None:
+            self._advance_arcade_round(resolved_round)
+            return
+
+        canvas.place(relx=0, rely=0, relwidth=1, relheight=1)
+        canvas.tk.call("raise", canvas._w)
+        canvas.update_idletasks()
+        self._arcade_fx = ArcadeClashFX(
+            canvas,
+            state,
+            on_event=lambda name: self._on_arcade_fx_event(name, state),
+            mode="countdown_only",
+        )
+        self._arcade_fx.play(on_done=lambda: self._advance_arcade_round(resolved_round))
 
     def _show_arcade_waiting_overlay(self, round_num: int):
         self._arcade_waiting_opponent = True
@@ -568,7 +594,7 @@ class GameMultiplayerMixin:
         if getattr(self, "_arcade_waiting_opponent", False) and self._arcade_waiting_round is not None:
             round_num = self._arcade_waiting_round
             self._hide_arcade_waiting_overlay()
-            self._advance_arcade_round(round_num)
+            self._start_arcade_next_round_countdown(round_num)
 
     def _enter_arcade_finishing_after_loss(self, round_num: int):
         self._arcade_finishing_after_loss = True
@@ -617,7 +643,7 @@ class GameMultiplayerMixin:
 
         self._task_flags[round_num] = False
         self._send_arcade_loser_done(round_num, elapsed, skipped=skipped)
-        self._advance_arcade_round(round_num)
+        self._start_arcade_next_round_countdown(round_num)
 
     def _send_arcade_loser_done(self, round_num: int, elapsed: float, *, skipped: bool):
         ws = STATE.ws_client
@@ -656,12 +682,13 @@ class GameMultiplayerMixin:
             and getattr(self, "_arcade_waiting_round", None) == round_num
         ):
             self._hide_arcade_waiting_overlay()
-            self._advance_arcade_round(round_num)
+            self._start_arcade_next_round_countdown(round_num)
 
     def _advance_arcade_round(self, resolved_round: int):
         self._cancel_arcade_fx()
         self._hide_arcade_waiting_overlay()
         self._arcade_overlay_job = None
+        self._arcade_last_clash_state = None
         self._arcade_submitted_elapsed = None
         self._arcade_paused_elapsed = 0.0
         self._arcade_finishing_after_loss = False

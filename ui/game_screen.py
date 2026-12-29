@@ -110,6 +110,7 @@ class GameScreen(GameMultiplayerMixin, GameResultsMixin, customtkinter.CTk):
         self._arcade_waiting_round: int | None = None
         self._arcade_loser_done_rounds: set[int] = set()
         self._arcade_wait_fallback_job = None
+        self._arcade_last_clash_state = None
         self._arcade_wait_overlay = None
         self._arcade_wait_lbl = None
         self._arcade_force_next_btn = None
@@ -667,6 +668,7 @@ class GameScreen(GameMultiplayerMixin, GameResultsMixin, customtkinter.CTk):
             self._arcade_finishing_after_loss = False
             self._arcade_waiting_opponent = False
             self._arcade_waiting_round = None
+            self._arcade_last_clash_state = None
             self._arcade_loser_done_rounds.clear()
             self._hide_arcade_waiting_overlay()
             if self._arcade_skip_btn is not None:

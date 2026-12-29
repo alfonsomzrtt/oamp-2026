@@ -350,10 +350,12 @@ class ArcadeClashFX:
         state: ClashState,
         on_event: Callable[[str], None] | None = None,
         seed: int | None = None,
+        mode: str = "full",
     ) -> None:
         self.canvas = canvas
         self.state = state
         self.on_event = on_event
+        self.mode = mode
         self._job: str | None = None
         self._t0 = 0.0
         self._speed = 1.0
@@ -402,7 +404,11 @@ class ArcadeClashFX:
 
     @property
     def duration(self) -> float:
+        if self.mode == "point_only":
+            return self.T_NEXT + self.HITSTOP
         end = self.END_MATCH if self.state.match_over else self.END_ROUND
+        if self.mode == "countdown_only":
+            return max(0.1, end - self.T_NEXT)
         return end + self.HITSTOP
 
     def play(
@@ -445,23 +451,35 @@ class ArcadeClashFX:
     def _fire_events(self, raw: float) -> None:
         if not self.on_event or not self.winner:
             return
-        events: list[tuple[str, float]] = [
-            ("windup", 0.0),
-            ("impact", self.T_IMPACT),
-        ]
-        if self.state.streak >= 2:
-            events.append(("combo", self.T_IMPACT + 0.30 + self.HITSTOP))
-        events += [
-            (f"token_{i + 1}", self.hit_time(i) + self.HITSTOP)
-            for i in range(self.token_count)
-        ]
-        if self.state.match_over:
-            events.append(("game", self.T_NEXT + 0.10 + self.HITSTOP))
+        if self.mode == "countdown_only":
+            if self.state.match_over:
+                events = [("game", 0.10)]
+            else:
+                events = [
+                    ("round_card", 0.12),
+                    ("ready", self.T_READY - self.T_NEXT),
+                    ("set", self.T_SET - self.T_NEXT),
+                    ("go", self.T_GO - self.T_NEXT),
+                ]
         else:
-            events.append(("round_card", self.T_NEXT + 0.12 + self.HITSTOP))
-            events.append(("ready", self.T_READY + self.HITSTOP))
-            events.append(("set", self.T_SET + self.HITSTOP))
-            events.append(("go", self.T_GO + self.HITSTOP))
+            events: list[tuple[str, float]] = [
+                ("windup", 0.0),
+                ("impact", self.T_IMPACT),
+            ]
+            if self.state.streak >= 2:
+                events.append(("combo", self.T_IMPACT + 0.30 + self.HITSTOP))
+            events += [
+                (f"token_{i + 1}", self.hit_time(i) + self.HITSTOP)
+                for i in range(self.token_count)
+            ]
+            if self.mode != "point_only":
+                if self.state.match_over:
+                    events.append(("game", self.T_NEXT + 0.10 + self.HITSTOP))
+                else:
+                    events.append(("round_card", self.T_NEXT + 0.12 + self.HITSTOP))
+                    events.append(("ready", self.T_READY + self.HITSTOP))
+                    events.append(("set", self.T_SET + self.HITSTOP))
+                    events.append(("go", self.T_GO + self.HITSTOP))
         for name, at in events:
             if raw >= at and name not in self._fired:
                 self._fired.add(name)
@@ -488,6 +506,19 @@ class ArcadeClashFX:
             self._draw_idle()
             return
 
+        if self.mode == "countdown_only":
+            e = self.T_NEXT + raw
+            self._draw_background(e)
+            self._draw_tug_bar(e)
+            self._draw_panel(1, e)
+            self._draw_panel(2, e)
+            if self.state.match_over:
+                self._draw_final(e)
+            else:
+                self._draw_next(e)
+            self._apply_shake(raw, e)
+            return
+
         e = self._eff(raw)
         if self.T_IMPACT <= raw < self.T_IMPACT + self.FLASH:
             self._draw_flash_frame()
@@ -501,10 +532,11 @@ class ArcadeClashFX:
             self._draw_burst(e)
             self._draw_tokens(e)
             self._draw_banner(e)
-            if self.state.match_over:
-                self._draw_final(e)
-            else:
-                self._draw_next(e)
+            if self.mode != "point_only":
+                if self.state.match_over:
+                    self._draw_final(e)
+                else:
+                    self._draw_next(e)
         self._apply_shake(raw, e)
 
     def _layout(self) -> None:
@@ -1364,14 +1396,15 @@ class ArcadeClashFX:
     def _apply_shake(self, raw: float, e: float) -> None:
         k = self.k
         amplitude = 0.0
-        if raw >= self.T_IMPACT:
-            amplitude += 18 * k * math.exp(-(e - self.T_IMPACT) * 12)
-        for i in range(self.token_count):
-            age = e - self.hit_time(i)
-            if age >= 0:
-                amplitude += 7 * k * math.exp(-age * 16)
+        if self.mode != "countdown_only":
+            if raw >= self.T_IMPACT:
+                amplitude += 18 * k * math.exp(-(e - self.T_IMPACT) * 12)
+            for i in range(self.token_count):
+                age = e - self.hit_time(i)
+                if age >= 0:
+                    amplitude += 7 * k * math.exp(-age * 16)
         slam_at = self.T_NEXT + 0.1 if self.state.match_over else self.T_GO
-        if e >= slam_at:
+        if self.mode != "point_only" and e >= slam_at:
             amplitude += 9 * k * math.exp(-(e - slam_at) * 14)
         if amplitude < 0.4:
             return
