@@ -1,0 +1,48 @@
+{
+  "uid": "",
+  "mode": "training",
+  "nick_name": "jembut",
+  "gender": "Laki-laki",
+  "age": 21,
+  "task01": 21.52,
+  "task02": 9.05,
+  "task03": 8.42,
+  "task04": 12.97,
+  "task05": 13.68,
+  "task06": 8.59,
+  "task07": 9.53,
+  "task08": 10.17,
+  "task_avg": 11.74125,
+  "session_insights": {
+    "total_time": 93.93,
+    "average_time": 11.74125,
+    "completed_levels": 8,
+    "fastest_level": 3,
+    "fastest_time": 8.42,
+    "slowest_level": 1,
+    "slowest_time": 21.52
+  },
+  "cognitive_age": 29,
+  "visuo_spatial": 92,
+  "cog_age_list": [
+    56,
+    20,
+    20,
+    37,
+    39,
+    20,
+    22,
+    25
+  ],
+  "variant_list": [
+    "1d",
+    "2a",
+    "3d",
+    "4b",
+    "5a",
+    "6a",
+    "7c",
+    "8c"
+  ],
+  "client_ts": 1794926854
+}

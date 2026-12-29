@@ -39,6 +39,38 @@ class SessionQuestionRecordTests(unittest.TestCase):
         self.assertEqual(payload["status"], "skipped")
         self.assertIsNone(payload["time_seconds"])
 
+    def test_lost_question_can_record_actual_solve_time(self):
+        self.record.mark_started()
+        self.record.mark_lost(18.75)
+
+        payload = self.record.to_payload()
+        self.assertEqual(payload["status"], "lost")
+        self.assertEqual(payload["time_seconds"], 18.75)
+
+    def test_lost_question_defaults_to_none_when_no_time_given(self):
+        self.record.mark_started()
+        self.record.mark_lost()
+
+        payload = self.record.to_payload()
+        self.assertEqual(payload["status"], "lost")
+        self.assertIsNone(payload["time_seconds"])
+
+    def test_save_session_locally_writes_competition_json_with_uid(self):
+        from unittest.mock import patch
+        from api.participants import save_session_locally
+
+        payload = {
+            "uid": "UID-123",
+            "mode": "competition",
+            "task01": 11.2,
+        }
+        with patch("api.participants.save_backup") as mock_save:
+            filename = save_session_locally(payload)
+
+        self.assertTrue(filename.startswith("competition_UID-123_"))
+        self.assertTrue(filename.endswith(".json"))
+        mock_save.assert_called_once_with(filename, payload)
+
 
 if __name__ == "__main__":
     unittest.main()

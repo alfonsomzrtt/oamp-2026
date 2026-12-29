@@ -36,10 +36,10 @@ class SessionQuestionRecord:
         self.status = "skipped"
         self.time_seconds = None
 
-    def mark_lost(self) -> None:
-        """Record a competition round lost to the opponent, without a time."""
+    def mark_lost(self, time_seconds: float | None = None) -> None:
+        """Record a competition round lost to the opponent, optionally with solve time."""
         self.status = "lost"
-        self.time_seconds = None
+        self.time_seconds = time_seconds
 
     def to_payload(self) -> QuestionResultPayload:
         cells = self.pattern.cells

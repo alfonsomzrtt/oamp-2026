@@ -276,11 +276,33 @@ class _FakeOverlayCanvas(_FakeCanvas):
 
 
 class _DummyRecord:
-    def mark_completed(self, _elapsed: float) -> None:
-        pass
+    def __init__(self) -> None:
+        self.status = "not_started"
+        self.time_seconds: float | None = None
 
-    def mark_lost(self) -> None:
-        pass
+    def mark_started(self) -> None:
+        self.status = "in_progress"
+
+    def mark_completed(self, elapsed: float) -> None:
+        self.status = "completed"
+        self.time_seconds = elapsed
+
+    def mark_skipped(self) -> None:
+        self.status = "skipped"
+        self.time_seconds = None
+
+    def mark_lost(self, elapsed: float | None = None) -> None:
+        self.status = "lost"
+        self.time_seconds = elapsed
+
+
+class _FakeWS:
+    def __init__(self) -> None:
+        self.connected = True
+        self.sent: list[dict] = []
+
+    def send(self, msg: dict) -> None:
+        self.sent.append(msg)
 
 
 class _GameScreenArcadeHarness:
@@ -292,13 +314,23 @@ class _GameScreenArcadeHarness:
     _cancel_arcade_fx = GameScreen._cancel_arcade_fx
     _on_arcade_fx_event = GameScreen._on_arcade_fx_event
     _show_arcade_point_animation = GameScreen._show_arcade_point_animation
+    _on_arcade_fx_done = GameScreen._on_arcade_fx_done
+    _show_arcade_waiting_overlay = GameScreen._show_arcade_waiting_overlay
+    _hide_arcade_waiting_overlay = GameScreen._hide_arcade_waiting_overlay
+    _enter_arcade_finishing_after_loss = GameScreen._enter_arcade_finishing_after_loss
+    _complete_arcade_after_loss = GameScreen._complete_arcade_after_loss
+    _send_arcade_loser_done = GameScreen._send_arcade_loser_done
+    _on_arcade_loser_done_received = GameScreen._on_arcade_loser_done_received
+    _handle_ws = GameScreen._handle_ws
     _advance_arcade_round = GameScreen._advance_arcade_round
     _enable_arcade_tiebreak_round = GameScreen._enable_arcade_tiebreak_round
 
     def __init__(self) -> None:
+        self._arcade_mode = True
         self.current_question = 1
         self.current_variant = "P1-W-W-W-W"
         self.start_task = 0.0
+        self.timer_running = True
         self._arcade_scores = {1: 0, 2: 0}
         self._arcade_history: list[int] = []
         self._arcade_match_finished = False
@@ -307,6 +339,13 @@ class _GameScreenArcadeHarness:
         self._arcade_answer_lock = False
         self._arcade_answer_sent = False
         self._arcade_answer_streak = 0
+        self._arcade_submitted_elapsed: float | None = None
+        self._arcade_paused_elapsed: float = 0.0
+        self._arcade_finishing_after_loss: bool = False
+        self._arcade_waiting_opponent: bool = False
+        self._arcade_waiting_round: int | None = None
+        self._arcade_loser_done_rounds: set[int] = set()
+        self._arcade_wait_fallback_job = None
         self._arcade_fx = None
         self._arcade_audio = None
         self._arcade_overlay_job = None
@@ -326,6 +365,21 @@ class _GameScreenArcadeHarness:
         pass
 
     def _reset_timer(self) -> None:
+        self.timer_running = False
+
+    def _start_timer(self, start_offset: float = 0.0) -> None:
+        self.timer_running = True
+
+    def _show_level_btn(self, _level: int) -> None:
+        pass
+
+    def _load_level_pattern(self, _level: int) -> None:
+        pass
+
+    def _render_pattern_image(self) -> None:
+        pass
+
+    def after_idle(self, _cb) -> None:
         pass
 
     def _refresh_arcade_score(self) -> None:
@@ -391,6 +445,168 @@ class GameScreenArcadeIntegrationTests(unittest.TestCase):
         self.assertEqual(len(screen._session_patterns), 9)
         self.assertTrue(screen._task_flags[9])
         screen._cancel_arcade_fx()
+
+    def test_winner_locks_solve_time_and_waits_for_loser_without_adding_wait_time(self):
+        from state import STATE
+
+        orig_player = STATE.player_num
+        STATE.player_num = 1
+        try:
+            screen = _GameScreenArcadeHarness()
+            screen._arcade_submitted_elapsed = 8.45
+            screen._apply_arcade_round_result({
+                "round": 1,
+                "winner_num": 1,
+                "point_value": 1,
+                "p1_score": 1,
+                "p2_score": 0,
+            })
+            self.assertEqual(screen.timer_task_all, [8.45])
+            self.assertEqual(screen._question_results[0].status, "completed")
+            self.assertEqual(screen._question_results[0].time_seconds, 8.45)
+
+            screen._on_arcade_fx_done(1, 1)
+            self.assertTrue(screen._arcade_waiting_opponent)
+            self.assertEqual(screen._arcade_waiting_round, 1)
+            self.assertEqual(screen.current_question, 1)
+
+            screen._handle_ws({
+                "type": "arcade_loser_done",
+                "player_num": 2,
+                "round": 1,
+                "elapsed": 15.2,
+                "skipped": False,
+            })
+            self.assertFalse(screen._arcade_waiting_opponent)
+            self.assertEqual(screen.current_question, 2)
+            self.assertEqual(screen.timer_task_all, [8.45])
+        finally:
+            STATE.player_num = orig_player
+
+    def test_winner_advances_via_score_update_fallback_idempotently(self):
+        from state import STATE
+
+        orig_player = STATE.player_num
+        STATE.player_num = 1
+        try:
+            screen = _GameScreenArcadeHarness()
+            screen._arcade_waiting_opponent = True
+            screen._arcade_waiting_round = 1
+            screen._handle_ws({
+                "type": "score_update",
+                "player_num": 2,
+                "game_score": 1,
+                "blocks_hit": -1001,
+            })
+            self.assertFalse(screen._arcade_waiting_opponent)
+            self.assertEqual(screen.current_question, 2)
+
+            # Duplicate signal should be ignored idempotently
+            screen._handle_ws({
+                "type": "arcade_loser_done",
+                "player_num": 2,
+                "round": 1,
+                "elapsed": 14.0,
+                "skipped": False,
+            })
+            self.assertEqual(screen.current_question, 2)
+        finally:
+            STATE.player_num = orig_player
+
+    def test_loser_continues_after_fx_and_records_solve_time(self):
+        import time as _time
+        from state import STATE
+
+        orig_player = STATE.player_num
+        orig_ws = STATE.ws_client
+        STATE.player_num = 1
+        fake_ws = _FakeWS()
+        STATE.ws_client = fake_ws
+        try:
+            screen = _GameScreenArcadeHarness()
+            screen.start_task = _time.time() - 5.0
+            screen._apply_arcade_round_result({
+                "round": 1,
+                "winner_num": 2,
+                "point_value": 1,
+                "p1_score": 0,
+                "p2_score": 1,
+            })
+            # Loser has NOT recorded time_task_all yet during FX
+            self.assertEqual(screen.timer_task_all, [])
+            self.assertGreaterEqual(screen._arcade_paused_elapsed, 4.9)
+
+            screen._on_arcade_fx_done(1, 2)
+            self.assertTrue(screen._arcade_finishing_after_loss)
+            self.assertFalse(screen._arcade_answer_lock)
+            self.assertTrue(screen.timer_running)
+
+            screen._complete_arcade_after_loss(skipped=False)
+            self.assertFalse(screen._arcade_finishing_after_loss)
+            self.assertEqual(len(screen.timer_task_all), 1)
+            self.assertGreaterEqual(screen.timer_task_all[0], 4.9)
+            self.assertEqual(screen._question_results[0].status, "lost")
+            self.assertEqual(screen._question_results[0].time_seconds, screen.timer_task_all[0])
+            self.assertEqual(screen.current_question, 2)
+            self.assertEqual(
+                [msg["type"] for msg in fake_ws.sent],
+                ["arcade_loser_done", "score_update"],
+            )
+            self.assertEqual(fake_ws.sent[1]["blocks_hit"], -1001)
+        finally:
+            STATE.player_num = orig_player
+            STATE.ws_client = orig_ws
+
+    def test_loser_manual_skip_records_zero_and_notifies_opponent(self):
+        from state import STATE
+
+        orig_player = STATE.player_num
+        orig_ws = STATE.ws_client
+        STATE.player_num = 1
+        fake_ws = _FakeWS()
+        STATE.ws_client = fake_ws
+        try:
+            screen = _GameScreenArcadeHarness()
+            screen._arcade_finishing_after_loss = True
+            screen._complete_arcade_after_loss(skipped=True)
+
+            self.assertEqual(screen.timer_task_all, [0.0])
+            self.assertEqual(screen._question_results[0].status, "skipped")
+            self.assertIsNone(screen._question_results[0].time_seconds)
+            self.assertEqual(screen.current_question, 2)
+            self.assertTrue(fake_ws.sent[0]["skipped"])
+        finally:
+            STATE.player_num = orig_player
+            STATE.ws_client = orig_ws
+
+    def test_race_condition_loser_done_before_fx_finishes_advances_immediately(self):
+        from state import STATE
+
+        orig_player = STATE.player_num
+        STATE.player_num = 1
+        try:
+            screen = _GameScreenArcadeHarness()
+            screen._arcade_submitted_elapsed = 6.0
+            screen._apply_arcade_round_result({
+                "round": 1,
+                "winner_num": 1,
+                "point_value": 1,
+                "p1_score": 1,
+                "p2_score": 0,
+            })
+            # Loser finishes while winner's FX is still playing
+            screen._handle_ws({
+                "type": "arcade_loser_done",
+                "player_num": 2,
+                "round": 1,
+                "elapsed": 9.0,
+                "skipped": False,
+            })
+            screen._on_arcade_fx_done(1, 1)
+            self.assertFalse(screen._arcade_waiting_opponent)
+            self.assertEqual(screen.current_question, 2)
+        finally:
+            STATE.player_num = orig_player
 
 
 if __name__ == "__main__":

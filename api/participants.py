@@ -89,6 +89,17 @@ def submit_results(uid: str, payload: dict) -> threading.Thread | None:
     return t
 
 
+def save_session_locally(payload: dict) -> str:
+    """Simpan salinan JSON hasil sesi ke folder results/ untuk semua mode."""
+    mode = str(payload.get("mode") or "training").strip() or "training"
+    uid = str(payload.get("uid") or "").strip()
+    ts = int(time.time())
+    filename = f"{mode}_{uid}_{ts}.json" if uid else f"{mode}_{ts}.json"
+    save_backup(filename, payload)
+    print(f">>> [LOCAL] Session result saved: {filename}")
+    return filename
+
+
 def save_training_locally(payload: dict):
     """Simpan hasil training tanpa UID (anonymous dataset)."""
     save_backup(f"training_{int(time.time())}.json", payload)

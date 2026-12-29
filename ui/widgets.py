@@ -394,8 +394,12 @@ class PatternResultRow(customtkinter.CTkFrame):
             detail = "Dilewati - waktu tidak tercatat"
             detail_color = CLR.MUTED
         elif status == "lost":
-            detail = "Poin direbut lawan - waktu tidak dicatat"
-            detail_color = CLR.DANGER
+            if time_seconds is not None:
+                detail = f"Poin direbut lawan - selesai dalam {time_seconds:.2f} detik"
+                detail_color = CLR.WARNING
+            else:
+                detail = "Poin direbut lawan - waktu tidak dicatat"
+                detail_color = CLR.DANGER
         elif status == "in_progress":
             detail = "Sedang dikerjakan"
             detail_color = CLR.WARNING
