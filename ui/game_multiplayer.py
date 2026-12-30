@@ -78,6 +78,11 @@ class GameMultiplayerMixin:
     # ── Tug-of-War UI & animation ─────────────────────────────────────────────
 
     def _build_tug_panel(self, parent):
+        if getattr(self, "_is_training_mode", False):
+            self._tug_card = None
+            self._tug_canvas = None
+            self._tug_label = None
+            return
         tug_card = customtkinter.CTkFrame(
             parent, fg_color=CLR.CARD, corner_radius=RADIUS.DEFAULT,
             border_width=1, border_color=CLR.SUBTLE_BORDER,
@@ -132,19 +137,20 @@ class GameMultiplayerMixin:
         self.after_idle(self._draw_tug)
 
     def _show_tug_panel(self):
-        if hasattr(self, "_tug_card"):
-            self._tug_card.grid()
-            if self._arcade_mode:
-                self._refresh_arcade_score()
-                return
-            self.after_idle(self._draw_tug)
+        if getattr(self, "_tug_card", None) is None:
+            return
+        self._tug_card.grid()
+        if self._arcade_mode:
+            self._refresh_arcade_score()
+            return
+        self.after_idle(self._draw_tug)
 
     def _hide_tug_panel(self):
-        if hasattr(self, "_tug_card"):
+        if getattr(self, "_tug_card", None) is not None:
             self._tug_card.grid_remove()
 
     def _draw_tug(self):
-        if self._arcade_mode:
+        if self._arcade_mode or getattr(self, "_is_training_mode", False):
             return
         canvas = self._tug_canvas
         if canvas is None:
@@ -244,7 +250,7 @@ class GameMultiplayerMixin:
         _tick()
 
     def _apply_tug_pull(self, player_num: int) -> bool:
-        if self._tug_match_finished:
+        if getattr(self, "_is_training_mode", False) or self._tug_match_finished:
             return False
         result = self._tug_state.apply_pull(player_num)
         if not result.changed:

@@ -31,6 +31,12 @@ from config import (
 from state import STATE
 from ui.theme import CLR, FONT, RADIUS
 from ui.arcade_fx import ArcadeAudioPlayer, FX_BG
+from ui.training_fx import (
+    TrainingCelebrationOverlay,
+    TrainingComboToast,
+    combo_toast_spec,
+    skip_toast_spec,
+)
 from ui.game_multiplayer import GameMultiplayerMixin, _fire_event, tug_player_labels
 from ui.game_results import GameResultsMixin, build_session_insights
 from ui.window_utils import maximize_window
@@ -101,8 +107,14 @@ class GameScreen(GameMultiplayerMixin, GameResultsMixin, customtkinter.CTk):
         self._arcade_match_finished = False
         self._arcade_fx: ArcadeClashFX | None = None
         self._arcade_audio: ArcadeAudioPlayer | None = (
-            ArcadeAudioPlayer() if self._arcade_mode else None
+            ArcadeAudioPlayer() if (self._arcade_mode or self._is_training_mode) else None
         )
+        self._training_combo = 0
+        self._training_max_combo = 0
+        self._training_progress_bar = None
+        self._training_results_frame = None
+        self._combo_toast: TrainingComboToast | None = None
+        self._celebration_overlay: TrainingCelebrationOverlay | None = None
         self._arcade_submitted_elapsed: float | None = None
         self._arcade_paused_elapsed: float = 0.0
         self._arcade_finishing_after_loss: bool = False
@@ -327,6 +339,17 @@ class GameScreen(GameMultiplayerMixin, GameResultsMixin, customtkinter.CTk):
         self._arcade_overlay_canvas = tk.Canvas(
             self, bg=FX_BG, highlightthickness=0, bd=0,
         )
+        if self._is_training_mode:
+            self._training_results_frame = customtkinter.CTkScrollableFrame(
+                self._top, fg_color=CLR.BG, corner_radius=0,
+            )
+            self._training_results_frame.grid(
+                row=0, column=0, columnspan=2, sticky="nsew",
+            )
+            self._training_results_frame.grid_columnconfigure(0, weight=1)
+            self._training_results_frame.grid_remove()
+            self._combo_toast = TrainingComboToast(self)
+            self._celebration_overlay = TrainingCelebrationOverlay(self)
 
         # Winner waiting overlay (Arcade mode while loser finishes pattern)
         self._arcade_wait_overlay = customtkinter.CTkFrame(
@@ -395,6 +418,16 @@ class GameScreen(GameMultiplayerMixin, GameResultsMixin, customtkinter.CTk):
         if STATE.is_multiplayer:
             self._opp_badge.configure(text="Lawan: --")
             self._opp_badge.grid(row=0, column=1, sticky="e")
+
+        if self._is_training_mode:
+            self._training_progress_bar = customtkinter.CTkProgressBar(
+                lvl_hdr, height=6, corner_radius=RADIUS.PILL,
+                fg_color=CLR.SUBTLE_BORDER, progress_color=CLR.SUCCESS,
+            )
+            self._training_progress_bar.grid(
+                row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0),
+            )
+            self._training_progress_bar.set(0.0)
 
         # Timer frame
         tw = 120 if DISPLAY_HALF else 150
@@ -654,8 +687,16 @@ class GameScreen(GameMultiplayerMixin, GameResultsMixin, customtkinter.CTk):
 
     def _start_game(self):
         self._reset_tug_state()
+        self._training_combo = 0
+        self._training_max_combo = 0
+        if self._training_progress_bar is not None:
+            self._training_progress_bar.set(0.0)
         if self._arcade_mode:
             self._cancel_arcade_fx()
+        if getattr(self, "_combo_toast", None) is not None:
+            self._combo_toast.cancel()
+        if getattr(self, "_celebration_overlay", None) is not None:
+            self._celebration_overlay.cancel()
             self._arcade_scores = {1: 0, 2: 0}
             self._arcade_history = []
             self._arcade_match_finished = False
@@ -781,7 +822,8 @@ class GameScreen(GameMultiplayerMixin, GameResultsMixin, customtkinter.CTk):
         self._tug_confirmed_design = design_key
         self._tug_answer_streak = 0
         self._tug_cooldown_until = time.monotonic() + (TUG_COOLDOWN_MS / 1000.0)
-        self._apply_tug_pull(STATE.player_num)
+        if not self._is_training_mode:
+            self._apply_tug_pull(STATE.player_num)
 
         # Level complete 
         elapsed = round(time.time() - self.start_task, 2) 
@@ -790,6 +832,22 @@ class GameScreen(GameMultiplayerMixin, GameResultsMixin, customtkinter.CTk):
         self.variant_played_list.append(self.current_variant) 
         self._question_results[lvl - 1].mark_completed(elapsed)
         self._task_flags[lvl] = False 
+
+        if self._is_training_mode:
+            self._training_combo += 1
+            self._training_max_combo = max(self._training_max_combo, self._training_combo)
+            if self._training_progress_bar is not None:
+                self._training_progress_bar.set(min(1.0, lvl / self.max_level))
+            if self._combo_toast is not None:
+                self._combo_toast.show(
+                    combo_toast_spec(
+                        self._training_combo,
+                        elapsed,
+                        lvl,
+                        self.max_level,
+                    ),
+                    self._arcade_audio,
+                )
 
         print(f"TASK {lvl} COMPLETED in {elapsed}s") 
 
@@ -834,6 +892,14 @@ class GameScreen(GameMultiplayerMixin, GameResultsMixin, customtkinter.CTk):
             daemon=True,
         ).start()
 
+    @property
+    def _is_training_mode(self) -> bool:
+        return (
+            not self._arcade_mode
+            and not STATE.is_multiplayer
+            and not STATE.tournament_mode
+        )
+
     @property 
     def max_level(self) -> int: 
         return MAX_LEVEL
@@ -856,6 +922,13 @@ class GameScreen(GameMultiplayerMixin, GameResultsMixin, customtkinter.CTk):
         self._task_flags[lvl] = False
         self._update_badge(lvl, state="completed")
         _fire_event("level_complete", level=lvl, time_sec=0.0)
+
+        if self._is_training_mode:
+            self._training_combo = 0
+            if self._training_progress_bar is not None:
+                self._training_progress_bar.set(min(1.0, lvl / self.max_level))
+            if self._combo_toast is not None:
+                self._combo_toast.show(skip_toast_spec(lvl), self._arcade_audio)
 
         self.current_question = lvl + 1
         if self.current_question <= self.max_level:
@@ -1032,6 +1105,10 @@ class GameScreen(GameMultiplayerMixin, GameResultsMixin, customtkinter.CTk):
                 pass
             self._ws_dispatch_job = None
         self._cancel_arcade_fx()
+        if getattr(self, "_combo_toast", None) is not None:
+            self._combo_toast.cancel()
+        if getattr(self, "_celebration_overlay", None) is not None:
+            self._celebration_overlay.cancel()
         if getattr(self, "_arcade_audio", None) is not None:
             try:
                 self._arcade_audio.close()
