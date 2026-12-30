@@ -1,5 +1,6 @@
 import json
 import tempfile
+import tkinter as tk
 import unittest
 from pathlib import Path
 
@@ -8,7 +9,13 @@ from core.training_progress import (
     build_training_summary,
     load_participant_training_history,
 )
-from ui.training_fx import combo_toast_spec, skip_toast_spec
+from ui.training_fx import (
+    SessionTrendChart,
+    TrainingCelebrationOverlay,
+    TrainingComboToast,
+    combo_toast_spec,
+    skip_toast_spec,
+)
 
 
 class TrainingProgressTests(unittest.TestCase):
@@ -153,6 +160,45 @@ class ComboToastSpecTests(unittest.TestCase):
         spec = skip_toast_spec(4)
         self.assertEqual(spec.tier, 0)
         self.assertEqual(spec.sfx_clips, ())
+
+
+class TrainingFXWidgetTests(unittest.TestCase):
+    def test_combo_toast_celebration_and_trend_chart_render_without_tclerror(self):
+        root = tk.Tk()
+        root.withdraw()
+        root.geometry("900x600")
+        try:
+            toast = TrainingComboToast(root)
+            for tier_streak, elapsed, level in ((1, 22.0, 1), (8, 7.5, 8)):
+                toast.show(combo_toast_spec(tier_streak, elapsed, level, 8), None)
+                root.update()
+                toast.cancel()
+
+            done_called = []
+            overlay = TrainingCelebrationOverlay(root)
+            overlay.play("LATIHAN SELESAI!", "HEBAT!", None, on_done=lambda: done_called.append(True))
+            root.update()
+            overlay.cancel()
+
+            # Single-session chart
+            s1 = build_training_summary([12.0] * 8, 8, [], current_ts=100)
+            c1 = SessionTrendChart(root, s1)
+            c1.pack(fill="both", expand=True)
+            root.update()
+            c1.destroy()
+
+            # Multi-session chart
+            hist = [
+                SessionTrendPoint(100, 100.0, 12.5, 8),
+                SessionTrendPoint(200, 88.0, 11.0, 8),
+            ]
+            s2 = build_training_summary([9.5] * 8, 8, hist, current_ts=300)
+            c2 = SessionTrendChart(root, s2)
+            c2.pack(fill="both", expand=True)
+            root.update()
+            c2.destroy()
+        finally:
+            root.destroy()
 
 
 if __name__ == "__main__":

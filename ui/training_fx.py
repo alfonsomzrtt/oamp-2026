@@ -264,7 +264,7 @@ class TrainingComboToast:
 
         self._canvas.configure(width=spec.width, height=spec.height, bg=CLR.BG)
         self._canvas.place(relx=0.5, rely=0.92, anchor="s")
-        self._canvas.lift()
+        tk.Misc.lift(self._canvas)
         self._t0 = time.perf_counter()
         self._tick()
 
@@ -455,7 +455,7 @@ class TrainingCelebrationOverlay:
             audio.play_clip("11_match_win_fanfare.wav")
 
         self._canvas.place(relx=0, rely=0, relwidth=1, relheight=1)
-        self._canvas.lift()
+        tk.Misc.lift(self._canvas)
         self._t0 = time.perf_counter()
         self._tick()
 
@@ -624,7 +624,7 @@ class SessionTrendChart(customtkinter.CTkFrame):
             bd=0,
         )
         self._canvas.grid(row=1, column=0, sticky="ew", padx=14, pady=(4, 14))
-        self._canvas.bind("<Configure>", lambda _e: self._draw())
+        self._canvas.bind("<Configure>", lambda _e: self._draw_chart())
         self.bind("<Destroy>", self._on_destroy)
 
         self.after(60, self._start_animation)
@@ -664,15 +664,15 @@ class SessionTrendChart(customtkinter.CTkFrame):
             return
         elapsed = time.perf_counter() - self._t0
         self._anim_progress = ease_out(clamp01(elapsed / self.ANIM_DURATION_S))
-        self._draw()
+        self._draw_chart()
         if elapsed < self.ANIM_DURATION_S:
             self._anim_job = self.after(self.FRAME_MS, self._tick)
         else:
             self._anim_progress = 1.0
             self._anim_job = None
-            self._draw()
+            self._draw_chart()
 
-    def _draw(self) -> None:
+    def _draw_chart(self) -> None:
         c = self._canvas
         if not c.winfo_exists():
             return

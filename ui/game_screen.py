@@ -691,12 +691,12 @@ class GameScreen(GameMultiplayerMixin, GameResultsMixin, customtkinter.CTk):
         self._training_max_combo = 0
         if self._training_progress_bar is not None:
             self._training_progress_bar.set(0.0)
-        if self._arcade_mode:
-            self._cancel_arcade_fx()
         if getattr(self, "_combo_toast", None) is not None:
             self._combo_toast.cancel()
         if getattr(self, "_celebration_overlay", None) is not None:
             self._celebration_overlay.cancel()
+        if self._arcade_mode:
+            self._cancel_arcade_fx()
             self._arcade_scores = {1: 0, 2: 0}
             self._arcade_history = []
             self._arcade_match_finished = False
